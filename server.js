@@ -1,12 +1,21 @@
 // Server FAM sederhana: akun + simpan save di server
-// Jalanin: npm install, lalu npm start
 const express = require('express');
 const fs = require('fs');
 const crypto = require('crypto');
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
-app.use(express.static('public')); // taruh file game HTML di folder public, nama index.html
+
+// Izin CORS: biar game dari HP/browser lain boleh nyambung
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
+app.use(express.static('public'));
 
 const DB = 'data.json';
 let db = { users: {} };
@@ -14,6 +23,9 @@ try { db = JSON.parse(fs.readFileSync(DB, 'utf8')); } catch (e) {}
 const simpan = () => fs.writeFileSync(DB, JSON.stringify(db));
 const hash = s => crypto.createHash('sha256').update(s).digest('hex');
 const tokenBaru = () => crypto.randomBytes(24).toString('hex');
+
+// Cek server hidup
+app.get('/', (req, res) => res.json({ ok: true, server: 'FAM', pesan: 'Server hidup' }));
 
 // Daftar akun
 app.post('/api/daftar', (req, res) => {
