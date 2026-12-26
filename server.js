@@ -3,6 +3,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const app = express();
 app.use(express.json({ limit: '10mb' }));
 app.use((req, res, next) => {
@@ -150,13 +151,31 @@ const SISIPAN = `<script>
 })();
 </script>`;
 
+/* File game bisa terkompres (gzip/brotli), dibuka dulu di sini
+   baru dikirim ke HP. File HTML biasa juga tetap jalan. */
+function bacaGame() {
+  const buf = fs.readFileSync(path.join(__dirname, 'index.html'));
+  const teks = buf.toString('utf8');
+  if (teks.includes('<html') || teks.includes('<!DOCTYPE') || teks.includes('<!doctype')) return teks;
+  for (const cara of [zlib.gunzipSync, zlib.brotliDecompressSync, zlib.inflateSync, zlib.unzipSync]) {
+    try {
+      const hasil = cara(buf).toString('utf8');
+      if (hasil.includes('<')) return hasil;
+    } catch (e) {}
+  }
+  throw new Error('file game tidak bisa dibuka');
+}
+
 app.get('/', (req, res) => {
   try {
-    let html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    let html = bacaGame();
+    if (!html.includes('name="viewport"')) {
+      html = html.replace('<head>', '<head><meta name="viewport" content="width=device-width, initial-scale=1">');
+    }
     html = html.includes('</head>') ? html.replace('</head>', SISIPAN + '</head>') : SISIPAN + html;
     res.set('Content-Type', 'text/html; charset=utf-8').send(html);
   } catch (e) {
-    res.status(500).send('index.html belum ada di repo');
+    res.status(500).send('index.html belum ada atau tidak bisa dibuka: ' + e.message);
   }
 });
 
