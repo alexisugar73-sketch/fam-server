@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 // Izinkan game di Netlify memanggil server ini
-app.use((req,res,next)=>{res.setHeader('Access-Control-Allow-Origin',['https://famworld.netlify.app','https://fam-game-khaki.vercel.app'].includes(req.headers.origin)?req.headers.origin:'https://fam-game-khaki.vercel.app');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next();});
+app.use((req,res,next)=>{res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next();});
 app.use(express.static('public')); // taruh file game HTML di folder public, nama index.html
 
 const DB = 'data.json';
@@ -58,6 +58,24 @@ app.post('/api/save', cekToken, (req, res) => {
   res.json({ ok: true });
 });
 
+
+// ===== LOGIN HARIAN 1-2-3-4-5-6-10, bolong kembali ke 1 =====
+app.post('/api/login-harian', cekToken, (req, res) => {
+  const u = db.users[req.nama];
+  const hariIni = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta'}).format(new Date());
+  if (!u.loginHarian) u.loginHarian = { terakhir:'', runtun:0 };
+  const L = u.loginHarian;
+  if (L.terakhir === hariIni) return res.json({ sudah:true, hari:((L.runtun-1)%7)+1 });
+  const kemarin = new Date(Date.parse(hariIni+'T00:00:00Z') - 86400000).toISOString().slice(0,10);
+  L.runtun = (L.terakhir === kemarin) ? L.runtun + 1 : 1;
+  L.terakhir = hariIni;
+  const hari = ((L.runtun-1)%7)+1;
+  const hadiah = [1,2,3,4,5,6,10][hari-1];
+  if (!u.save || typeof u.save !== 'object') u.save = {};
+  u.save.gems = (Number(u.save.gems)||0) + hadiah;
+  simpan();
+  res.json({ sudah:false, hari, hadiah });
+});
 
 // ===== TOPUP MIDTRANS =====
 // Server Key HANYA dari Variables Railway, jangan tulis di kode ini
@@ -117,7 +135,9 @@ app.post('/api/midtrans/notifikasi', (req, res) => {
     const u = db.users[o.nama];
     if (u) {
       if (!u.save || typeof u.save !== 'object') u.save = {};
-      u.save.gems = (Number(u.save.gems) || 0) + (o.diamond || 0);
+      let masuk = o.diamond || 0;
+      if (masuk > 0 && !u.bonusTopupPertama) { u.bonusTopupPertama = true; masuk = masuk * 2; }
+      u.save.gems = (Number(u.save.gems) || 0) + masuk;
       if (o.fame) u.save.elite = (Number(u.save.elite) || 0) + o.fame;
     }
     simpan();
@@ -127,6 +147,330 @@ app.post('/api/midtrans/notifikasi', (req, res) => {
   }
   res.json({ ok: true });
 });
+
+
+app.get('/api/bonus-topup', cekToken, (req,res)=>{res.json({tersedia:!db.users[req.nama].bonusTopupPertama})});
+
+
+// ===== LEVEL MANAGER (mentok 100) + AVATAR + KAPTEN =====
+function expButuh(level){ return 80 + (level-1)*30 + Math.pow(Math.max(0,level-40),2)*2; }
+function levelDariExp(exp){ let lv=1,sisa=exp; while(lv<100 && sisa>=expButuh(lv)){ sisa-=expButuh(lv); lv++; } return {level:lv, expDiLevel:sisa, expButuh: lv>=100?0:expButuh(lv)}; }
+function hadiahLevel(lv){ if(lv===50)return 50; if(lv===60)return 100; if(lv%10===0)return 25; if(lv%5===0)return 10; return 5; }
+app.post('/api/level-manager', cekToken, (req,res)=>{
+  const u=db.users[req.nama];
+  if(!u.levelManager) u.levelManager={exp:0,hadiahSampai:1};
+  const expBaru=Math.max(u.levelManager.exp, Math.floor(Number((req.body||{}).exp)||0));
+  u.levelManager.exp=expBaru;
+  const info=levelDariExp(expBaru);
+  let hadiah=0; const naik=[];
+  for(let lv=u.levelManager.hadiahSampai+1; lv<=info.level; lv++){ hadiah+=hadiahLevel(lv); naik.push(lv); }
+  if(hadiah>0){ u.levelManager.hadiahSampai=info.level; if(!u.save||typeof u.save!=='object')u.save={}; u.save.gems=(Number(u.save.gems)||0)+hadiah; }
+  simpan();
+  res.json({...info, exp:expBaru, hadiah, naik});
+});
+app.post('/api/avatar', cekToken, (req,res)=>{
+  const foto=String((req.body||{}).foto||'');
+  if(!foto.startsWith('data:image/')||foto.length>400000) return res.status(400).json({error:'Foto tidak valid / terlalu besar'});
+  db.users[req.nama].avatar=foto; simpan(); res.json({ok:true});
+});
+app.get('/api/avatar', cekToken, (req,res)=>{ res.json({foto:db.users[req.nama].avatar||null}); });
+app.post('/api/kapten', cekToken, (req,res)=>{
+  db.users[req.nama].kapten={c:String((req.body||{}).c||''),v:String((req.body||{}).v||'')}; simpan(); res.json({ok:true});
+});
+app.get('/api/kapten', cekToken, (req,res)=>{ res.json(db.users[req.nama].kapten||{c:'',v:''}); });
+
+// ===== LIGA ONLINE + CUP (pemain vs pemain, otomatis ikut jam) =====
+if (!db.liga) db.liga = { clubs: {}, hasil: {}, grupMulai: {} };
+if (!db.liga.grupMulai) db.liga.grupMulai = {};
+const KAPASITAS_GRUP = 16;
+const JARAK_TANDING_MS = (24 * 60 / 5) * 60 * 1000; // 24 jam dibagi 5 = 4 jam 48 menit
+const PEKAN_CUP = [7, 14, 21, 28];
+const NAMA_BABAK = ['16 Besar', '8 Besar', 'Semifinal', 'Final'];
+const NAMA_BOT = ['Garuda Muda','Banteng Timur','Elang Pesisir','Macan Selatan','Rajawali FC','Bintang Utara','Singa Baruna','Kuda Hitam','Pantai Biru','Gunung Api','Sungai Emas','Harimau Kecil','Cakra Buana','Tunas Bangsa','Wijaya Kusuma','Arunika FC'];
+const MGR_BOT = ['Budi Santoso','Agus Wijaya','Rudi Hartono','Dedi Supriadi','Hendra Gunawan','Fajar Ramadhan','Yusuf Maulana','Rizky Pratama','Andi Kurniawan','Bambang Sutrisno','Eko Purnomo','Dimas Aditya','Galih Permana','Ilham Saputra','Joko Prasetyo','Wahyu Hidayat'];
+const WARNA_BOT = [['#dc2626','#111827'],['#2563eb','#f8fafc'],['#16a34a','#fef08a'],['#f59e0b','#111827'],['#7c3aed','#f8fafc'],['#0891b2','#111827'],['#db2777','#111827'],['#65a30d','#111827']];
+function acakTetap(teks) { let h = 2166136261; for (let i = 0; i < teks.length; i++) { h ^= teks.charCodeAt(i); h = Math.imul(h, 16777619); } return () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return ((h >>> 0) % 10000) / 10000; }; }
+function grupUntuk(country, div, nama) {
+  const ada = db.liga.clubs[nama];
+  if (ada && ada.country === country && ada.div === div) return ada.group;
+  for (let g = 0; ; g++) {
+    const isi = Object.values(db.liga.clubs).filter(c => c.country === country && c.div === div && c.group === g).length;
+    if (isi < KAPASITAS_GRUP) return g;
+  }
+}
+function kunciGrup(c) { return c.country + '|' + c.div + '|' + c.group + '|' + c.season; }
+function jadwalGrup(c) {
+  const k = kunciGrup(c);
+  if (!db.liga.grupMulai[k]) { db.liga.grupMulai[k] = Date.now(); simpan(); }
+  const mulai = new Date(db.liga.grupMulai[k]); mulai.setHours(0, 0, 0, 0);
+  const jadwal = [];
+  for (let i = 0; i < 30; i++) jadwal.push(mulai.getTime() + i * JARAK_TANDING_MS);
+  return jadwal;
+}
+function lawanSlot(slot, pekan) {
+  const putaran = pekan <= 15 ? pekan - 1 : pekan - 16;
+  const urutan = [0]; for (let i = 1; i < 16; i++) urutan.push(((i + putaran - 1) % 15) + 1);
+  return urutan[15 - urutan.indexOf(slot)];
+}
+function klubBot(saya, slot, mainMaks) {
+  const rnd = acakTetap(saya.country + '|' + saya.div + '|' + saya.group + '|' + slot + '|' + saya.season);
+  const rating = Math.max(38, 82 - saya.div * 5 + Math.floor(rnd() * 9) - 4);
+  let menang = 0, seri = 0, gf = 0, ga = 0;
+  for (let w = 0; w < mainMaks; w++) {
+    const r = rnd();
+    if (r < 0.38) { menang++; gf += 1 + Math.floor(rnd() * 3); ga += Math.floor(rnd() * 2); }
+    else if (r < 0.62) { seri++; const g = Math.floor(rnd() * 3); gf += g; ga += g; }
+    else { gf += Math.floor(rnd() * 2); ga += 1 + Math.floor(rnd() * 3); }
+  }
+  const warna = WARNA_BOT[slot % WARNA_BOT.length];
+  return { clubName: NAMA_BOT[(slot + saya.group * 3) % NAMA_BOT.length], short: 'FC',
+    manager: MGR_BOT[(slot * 5 + saya.group) % MGR_BOT.length], c1: warna[0], c2: warna[1],
+    rating, slot, main: mainMaks, menang, seri, kalah: mainMaks - menang - seri,
+    gf, ga, poin: menang * 3 + seri, saya: false, onlineBaru: false };
+}
+function skorOtomatis(ratingSaya, ratingLawan, benih) {
+  const rnd = acakTetap(benih);
+  const selisih = (ratingSaya - ratingLawan) / 10;
+  return [Math.max(0, Math.round(1.3 + selisih + (rnd() * 2.4 - 1.2))),
+          Math.max(0, Math.round(1.1 - selisih + (rnd() * 2.4 - 1.2)))];
+}
+function pesertaGrup(saya) {
+  const peserta = [];
+  for (let slot = 0; slot < 16; slot++) {
+    const asli = Object.values(db.liga.clubs).find(c => c.country === saya.country && c.div === saya.div && c.group === saya.group && c.slot === slot);
+    peserta.push(asli ? { ...asli, saya: asli.nama === saya.nama } : klubBot(saya, slot, 0));
+  }
+  return peserta;
+}
+app.post('/api/liga/sinkron', cekToken, (req, res) => {
+  const b = req.body || {};
+  if (!b.clubName || !b.country) return res.status(400).json({ error: 'Profil klub belum lengkap' });
+  const div = Number(b.div) || 0;
+  const group = grupUntuk(b.country, div, req.nama);
+  const lama = db.liga.clubs[req.nama];
+  let slot = (lama && lama.country === b.country && lama.div === div && lama.group === group) ? lama.slot : null;
+  if (slot === null || slot === undefined) {
+    const terpakai = Object.values(db.liga.clubs).filter(c => c.country === b.country && c.div === div && c.group === group).map(c => c.slot);
+    slot = 0; while (terpakai.includes(slot)) slot++;
+  }
+  db.liga.clubs[req.nama] = {
+    nama: req.nama, manager: String(b.manager || req.nama), clubName: String(b.clubName),
+    short: String(b.short || ''), country: b.country, div, group, slot,
+    c1: b.c1 || '#f5b942', c2: b.c2 || '#111827', rating: Number(b.rating) || 0,
+    formation: b.formation || '4-3-3', pattern: b.pattern || 'polos',
+    squad: Array.isArray(b.squad) ? b.squad.slice(0, 25) : [],
+    season: Number(b.season) || 1, week: Number(b.week) || 1, online: Date.now()
+  };
+  simpan();
+  res.json({ ok: true, group, slot });
+});
+app.get('/api/liga/klasemen', cekToken, (req, res) => {
+  const saya = db.liga.clubs[req.nama];
+  if (!saya) return res.json({ clubs: [], group: 0, kapasitas: KAPASITAS_GRUP });
+  const jadwal = jadwalGrup(saya);
+  const clubs = pesertaGrup(saya).map(c => {
+    if (!c.nama) return c;
+    const h = [];
+    jadwal.forEach((t, i) => {
+      if (t > Date.now()) return;
+      const lawan = pesertaGrup(saya)[lawanSlot(c.slot, i + 1)];
+      const [gf, ga] = skorOtomatis(c.rating, lawan.rating, kunciGrup(saya) + '|' + c.slot + '|' + (i + 1));
+      h.push({ gf, ga });
+    });
+    const m = h.filter(x => x.gf > x.ga).length, s2 = h.filter(x => x.gf === x.ga).length;
+    const gf = h.reduce((a, x) => a + x.gf, 0), ga = h.reduce((a, x) => a + x.ga, 0);
+    return { ...c, onlineBaru: Date.now() - (c.online || 0) < 5 * 60 * 1000,
+      main: h.length, menang: m, seri: s2, kalah: h.length - m - s2, gf, ga, poin: m * 3 + s2 };
+  });
+  const mainMaks = clubs.reduce((a, c) => Math.max(a, c.main || 0), 0);
+  clubs.forEach((c, i) => { if (!c.nama) clubs[i] = klubBot(saya, c.slot, mainMaks); });
+  clubs.sort((a, b) => b.poin - a.poin || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
+  const berikut = jadwal.findIndex(t => t > Date.now());
+  res.json({ clubs, group: saya.group, kapasitas: KAPASITAS_GRUP, country: saya.country,
+    div: saya.div, season: saya.season,
+    tandingBerikut: berikut >= 0 ? { pekan: berikut + 1, jam: jadwal[berikut] } : null });
+});
+app.get('/api/liga/cup', cekToken, (req, res) => {
+  const saya = db.liga.clubs[req.nama];
+  if (!saya) return res.json({ babak: [] });
+  const jadwal = jadwalGrup(saya);
+  let hidup = pesertaGrup(saya);
+  const babak = [];
+  for (let r = 0; r < 4; r++) {
+    const due = Date.now() >= jadwal[PEKAN_CUP[r] - 1];
+    const pasangan = []; const pemenang = [];
+    const urut = r === 0 ? hidup.slice().sort((a, b) => a.slot - b.slot) : hidup;
+    for (let i = 0; i < urut.length / 2; i++) {
+      const a = r === 0 ? urut[i] : urut[i * 2];
+      const b = r === 0 ? urut[urut.length - 1 - i] : urut[i * 2 + 1];
+      let skor = null, menang = null;
+      if (due) {
+        let [ga, gb] = skorOtomatis(a.rating, b.rating, kunciGrup(saya) + '|cup|' + r + '|' + a.slot + '|' + b.slot);
+        if (ga === gb) { if (acakTetap(kunciGrup(saya) + '|pen|' + r + '|' + a.slot)() > 0.5) ga++; else gb++; }
+        skor = [ga, gb]; menang = ga > gb ? a : b; pemenang.push(menang);
+      }
+      const ringkas = c => ({ clubName: c.clubName, manager: c.manager, rating: c.rating, slot: c.slot, c1: c.c1, c2: c.c2, saya: !!c.saya });
+      pasangan.push({ a: ringkas(a), b: ringkas(b), skor, pemenangSlot: menang ? menang.slot : null });
+    }
+    babak.push({ nama: NAMA_BABAK[r], pekan: PEKAN_CUP[r], jam: jadwal[PEKAN_CUP[r] - 1], selesai: due, pasangan });
+    if (!due) break;
+    hidup = pemenang;
+  }
+  res.json({ babak });
+});
+
+
+// ===== PERINGKAT KLUB DUNIA: menang +10, seri +3, kalah -5 =====
+// Lawan lebih kuat (beda rating >3): +15/+5/-2. Lawan lebih lemah: +6/0/-10.
+app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
+  const semua=Object.values(db.liga.clubs||{});
+  const hasil=semua.map(c=>{
+    const jadwal=jadwalGrup(c);
+    const peserta=pesertaGrup(c);
+    let poin=0,menang=0,seri=0,kalah=0;
+    jadwal.forEach((t,i)=>{
+      if(t>Date.now())return;
+      const lawan=peserta[lawanSlot(c.slot,i+1)];
+      const [gf,ga]=skorOtomatis(c.rating,lawan.rating,kunciGrup(c)+'|'+c.slot+'|'+(i+1));
+      const beda=(lawan.rating||0)-(c.rating||0);
+      if(gf>ga){menang++;poin+=beda>3?15:beda<-3?6:10;}
+      else if(gf===ga){seri++;poin+=beda>3?5:beda<-3?0:3;}
+      else{kalah++;poin+=beda>3?-2:beda<-3?-10:-5;}
+    });
+    return {nama:c.nama,clubName:c.clubName,short:c.short,manager:c.manager,country:c.country,div:c.div,rating:c.rating,c1:c.c1,c2:c.c2,poin,menang,seri,kalah,saya:c.nama===req.nama};
+  });
+  hasil.sort((a,b)=>b.poin-a.poin||b.menang-a.menang||b.rating-a.rating);
+  const posisiSaya=hasil.findIndex(x=>x.saya)+1;
+  res.json({klub:hasil.slice(0,100),posisiSaya,total:hasil.length});
+});
+
+// ===== KLAIM DIAMOND HARIAN FAME PASS: 1 musim 5/hari, 4 musim 7/hari =====
+app.post('/api/klaim-fame', cekToken, (req,res)=>{
+  const u=db.users[req.nama]; const b=req.body||{};
+  if(!b.aktif) return res.json({aktif:false});
+  const hariIni=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta'}).format(new Date());
+  if(u.klaimFameTerakhir===hariIni) return res.json({sudah:true});
+  u.klaimFameTerakhir=hariIni;
+  const hadiah=b.paket4?7:5;
+  if(!u.save||typeof u.save!=='object')u.save={};
+  u.save.gems=(Number(u.save.gems)||0)+hadiah;
+  simpan();
+  res.json({sudah:false,hadiah});
+});
+
+
+// ===== SISTEM TEMAN: harus disetujui dua-duanya =====
+function temanInit(u){u.teman=u.teman||[];u.mintaMasuk=u.mintaMasuk||[];u.mintaKeluar=u.mintaKeluar||[]}
+app.get('/api/teman/daftar', cekToken, (req,res)=>{
+  const u=db.users[req.nama]; temanInit(u);
+  const info=n=>{const t=db.users[n];const sv=(t&&t.save)||{};return{nama:n,manager:sv.manager||n,klub:sv.clubName||"",level:sv.managerLevel||1}};
+  res.json({teman:u.teman.map(info),masuk:u.mintaMasuk.map(info),keluar:u.mintaKeluar.map(info)});
+});
+app.post('/api/teman/tambah', cekToken, (req,res)=>{
+  const target=String((req.body||{}).nama||"").trim();
+  const u=db.users[req.nama]; temanInit(u);
+  const kunci=Object.keys(db.users).find(n=>n.toLowerCase()===target.toLowerCase()||(((db.users[n].save||{}).manager||"").toLowerCase()===target.toLowerCase()));
+  if(!kunci) return res.json({ok:false,pesan:"Manager tidak ditemukan"});
+  if(kunci===req.nama) return res.json({ok:false,pesan:"Itu dirimu sendiri"});
+  const t=db.users[kunci]; temanInit(t);
+  if(u.teman.includes(kunci)) return res.json({ok:false,pesan:"Sudah berteman"});
+  if(u.mintaKeluar.includes(kunci)) return res.json({ok:false,pesan:"Permintaan sudah terkirim, tunggu disetujui"});
+  u.mintaKeluar.push(kunci); t.mintaMasuk.push(req.nama); simpan();
+  res.json({ok:true,pesan:"Permintaan terkirim, menunggu persetujuan"});
+});
+app.post('/api/teman/jawab', cekToken, (req,res)=>{
+  const dari=String((req.body||{}).nama||""); const terima=!!(req.body||{}).terima;
+  const u=db.users[req.nama]; temanInit(u);
+  const t=db.users[dari]; if(t)temanInit(t);
+  u.mintaMasuk=u.mintaMasuk.filter(n=>n!==dari);
+  if(t)t.mintaKeluar=t.mintaKeluar.filter(n=>n!==req.nama);
+  if(terima&&t){ if(!u.teman.includes(dari))u.teman.push(dari); if(!t.teman.includes(req.nama))t.teman.push(req.nama); }
+  simpan(); res.json({ok:true});
+});
+
+
+
+// ===== ASOSIASI =====
+db.asosiasi=db.asosiasi||{};
+function asoInfo(a){return{nama:a.nama,anggota:a.anggota.length,maks:a.maks,poin:a.poin||0}}
+app.get('/api/asosiasi/daftar', cekToken, (req,res)=>{
+  const u=db.users[req.nama];
+  res.json({saya:u.asosiasi||null,daftar:Object.values(db.asosiasi).map(asoInfo).sort((a,b)=>b.poin-a.poin),
+    anggota:u.asosiasi&&db.asosiasi[u.asosiasi]?db.asosiasi[u.asosiasi].anggota.map(n=>{const sv=(db.users[n]||{}).save||{};return{manager:sv.manager||n,klub:sv.clubName||""}}):[],
+    chat:u.asosiasi&&db.asosiasi[u.asosiasi]?(db.asosiasi[u.asosiasi].chat||[]).slice(-30):[]});
+});
+app.post('/api/asosiasi/buat', cekToken, (req,res)=>{
+  const nama=String((req.body||{}).nama||"").trim(); const u=db.users[req.nama];
+  if(!nama) return res.json({ok:false,pesan:"Nama asosiasi kosong"});
+  if(u.asosiasi) return res.json({ok:false,pesan:"Sudah punya asosiasi"});
+  if(db.asosiasi[nama]) return res.json({ok:false,pesan:"Nama sudah dipakai"});
+  db.asosiasi[nama]={nama,anggota:[req.nama],maks:10,poin:0,chat:[],donasi:0};
+  u.asosiasi=nama; simpan(); res.json({ok:true,pesan:"Asosiasi dibuat"});
+});
+app.post('/api/asosiasi/gabung', cekToken, (req,res)=>{
+  const nama=String((req.body||{}).nama||""); const u=db.users[req.nama]; const a=db.asosiasi[nama];
+  if(!a) return res.json({ok:false,pesan:"Asosiasi tidak ditemukan"});
+  if(u.asosiasi) return res.json({ok:false,pesan:"Sudah punya asosiasi"});
+  if(a.anggota.length>=a.maks) return res.json({ok:false,pesan:"Penuh, perlu perluasan slot"});
+  a.anggota.push(req.nama); u.asosiasi=nama; simpan(); res.json({ok:true,pesan:"Bergabung"});
+});
+app.post('/api/asosiasi/chat', cekToken, (req,res)=>{
+  const u=db.users[req.nama]; const a=u.asosiasi&&db.asosiasi[u.asosiasi];
+  if(!a) return res.json({ok:false});
+  const teks=String((req.body||{}).teks||"").slice(0,200); if(!teks) return res.json({ok:false});
+  a.chat=a.chat||[]; a.chat.push({dari:(u.save||{}).manager||req.nama,teks}); a.chat=a.chat.slice(-100);
+  simpan(); res.json({ok:true});
+});
+app.post('/api/asosiasi/perluas', cekToken, (req,res)=>{
+  const u=db.users[req.nama]; const a=u.asosiasi&&db.asosiasi[u.asosiasi];
+  if(!a) return res.json({ok:false,pesan:"Belum punya asosiasi"});
+  if(a.maks>=30) return res.json({ok:false,pesan:"Sudah maksimal 30"});
+  const biaya=[100,150,200,250][Math.floor((a.maks-10)/5)]||250;
+  const bayar=Math.min(biaya-(a.donasi||0),Number((u.save||{}).gems)||0);
+  if(bayar<=0) return res.json({ok:false,pesan:"Diamondmu habis"});
+  u.save.gems-=bayar; a.donasi=(a.donasi||0)+bayar;
+  let pesan="Patungan masuk "+bayar+"💎 ("+a.donasi+"/"+biaya+")";
+  if(a.donasi>=biaya){a.maks+=5;a.donasi=0;pesan="Slot naik jadi "+a.maks+" anggota!"}
+  simpan(); res.json({ok:true,pesan});
+});
+
+
+
+// ===== PINTU RAHASIA PEMILIK: kunci hanya di Railway Variables =====
+app.get('/rahasia', (req,res)=>{
+  res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+  <body style="font-family:sans-serif;background:#0a0f1c;color:#fff;padding:24px;max-width:380px;margin:auto">
+  <h2>🔐 Pintu Pemilik</h2>
+  <p style="color:#94a3b8">Kata kunci tidak disimpan di mana pun, ketik sendiri tiap kali.</p>
+  <label>Kata kunci<br><input id="k" type="password" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 14px"></label>
+  <label>Nama akun / manager<br><input id="n" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 14px"></label>
+  <label>Jumlah diamond<br><input id="d" type="number" value="100" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 18px"></label>
+  <button onclick="kirim()" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900;font-size:16px">KIRIM DIAMOND</button>
+  <p id="hasil" style="font-weight:700"></p>
+  <script>
+  async function kirim(){
+    const r=await fetch('/api/rahasia',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({kunci:document.getElementById('k').value,nama:document.getElementById('n').value,diamond:Number(document.getElementById('d').value)})});
+    const j=await r.json();
+    document.getElementById('hasil').textContent=j.pesan;
+  }
+  </script></body>`);
+});
+app.post('/api/rahasia', (req,res)=>{
+  const kunciServer=process.env.KUNCI_RAHASIA||"";
+  const b=req.body||{};
+  if(!kunciServer) return res.json({ok:false,pesan:"KUNCI_RAHASIA belum dipasang di Railway Variables"});
+  if(String(b.kunci||"")!==kunciServer) return res.json({ok:false,pesan:"Kata kunci salah"});
+  const target=String(b.nama||"").trim();
+  const kunci=Object.keys(db.users).find(n=>n.toLowerCase()===target.toLowerCase()||(((db.users[n].save||{}).manager||"").toLowerCase()===target.toLowerCase()));
+  if(!kunci) return res.json({ok:false,pesan:"Akun tidak ditemukan"});
+  const jumlah=Math.floor(Number(b.diamond)||0);
+  if(!jumlah) return res.json({ok:false,pesan:"Jumlah diamond kosong"});
+  const u=db.users[kunci]; if(!u.save||typeof u.save!=='object')u.save={};
+  u.save.gems=(Number(u.save.gems)||0)+jumlah; simpan();
+  res.json({ok:true,pesan:"Berhasil, "+jumlah+" diamond masuk ke "+kunci+". Total sekarang "+u.save.gems});
+});
+
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Server FAM jalan di port ' + PORT));
