@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 // Izinkan game di Netlify memanggil server ini
-app.use((req,res,next)=>{res.setHeader('Access-Control-Allow-Origin','https://famworld.netlify.app');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next();});
+app.use((req,res,next)=>{res.setHeader('Access-Control-Allow-Origin',['https://famworld.netlify.app','https://fam-game-khaki.vercel.app'].includes(req.headers.origin)?req.headers.origin:'https://fam-game-khaki.vercel.app');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next();});
 app.use(express.static('public')); // taruh file game HTML di folder public, nama index.html
 
 const DB = 'data.json';
