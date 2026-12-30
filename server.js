@@ -10,9 +10,14 @@ app.use(express.json({ limit: '5mb' }));
 app.use((req,res,next)=>{res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next();});
 app.use(express.static('public')); // taruh file game HTML di folder public, nama index.html
 
-const DB = 'data.json';
+const path = require('path');
+const DATA_DIR = process.env.DATA_DIR || '.';
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
+const DB = path.join(DATA_DIR, 'data.json');
 let db = { users: {} };
 try { db = JSON.parse(fs.readFileSync(DB, 'utf8')); } catch (e) {}
+if (!db.users) db.users = {};
+if (!db.orders) db.orders = {};
 const simpan = () => fs.writeFileSync(DB, JSON.stringify(db));
 const hash = s => crypto.createHash('sha256').update(s).digest('hex');
 const tokenBaru = () => crypto.randomBytes(24).toString('hex');
@@ -86,10 +91,12 @@ app.post('/api/login-harian', cekToken, (req, res) => {
 // Server Key HANYA dari Variables Railway, jangan tulis di kode ini
 const MIDTRANS_SERVER_KEY = process.env.MIDTRANS_SERVER_KEY || '';
 const PAKET = {
-  'diamond120':  { nama: '120 Diamond',   diamond: 120,  harga: 15000 },
-  'diamond260':  { nama: '260 Diamond',   diamond: 260,  harga: 30000 },
-  'diamond480':  { nama: '480 Diamond',   diamond: 480,  harga: 50000 },
-  'diamond1050': { nama: '1.050 Diamond', diamond: 1050, harga: 100000 },
+  'diamond120':  { nama: '120 Diamond',   diamond: 120,  harga: 14900 },
+  'diamond260':  { nama: '260 Diamond',   diamond: 260,  harga: 29900 },
+  'diamond480':  { nama: '480 Diamond',   diamond: 480,  harga: 49900 },
+  'diamond1050': { nama: '1.050 Diamond', diamond: 1050, harga: 99000 },
+  'diamond3400': { nama: '3.400 Diamond', diamond: 3400, harga: 299000 },
+  'diamond12000': { nama: '12.000 Diamond', diamond: 12000, harga: 999000 },
   'fame1': { nama: 'Fame Pass 1 Musim', diamond: 0, fame: 1, harga: 15000 },
   'fame4': { nama: 'Fame Pass 4 Musim', diamond: 0, fame: 4, harga: 50000 },
   'premium1': { nama: 'Premium 1 Bulan', diamond: 0, premiumHari: 30, harga: 34999 },
