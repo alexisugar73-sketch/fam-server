@@ -56,11 +56,49 @@ app.get('/api/save', cekToken, (req, res) => {
   res.json({ save: db.users[req.nama].save });
 });
 
-// Simpan save ke server
+// Simpan save ke server + VALIDASI: save dari HP tidak dipercaya mentah-mentah.
+// Nilai yang hanya boleh bertambah dari server (Fame Pass, Premium, item premium)
+// dikunci ke nilai lama di server. Diamond/coin boleh naik tapi dibatasi wajar
+// per simpan, supaya edit save tidak bisa jadi jutaan sekaligus.
+function validasiSave(lama, baru) {
+  if (!baru || typeof baru !== 'object' || Array.isArray(baru)) return null;
+  const sv = baru;
+  const adaLama = lama && typeof lama === 'object' && lama.clubName;
+  const angka = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+  // Diamond (gems): awal 50, naik maks 6.000 per simpan (spin 10x paling besar segitu)
+  const gemsLama = adaLama ? angka(lama.gems, 0) : 50;
+  sv.gems = Math.max(0, Math.min(Math.floor(angka(sv.gems, gemsLama)), gemsLama + 6000));
+  // Coin: awal 1,2 jt, naik maks 20 jt per simpan (hadiah musim/Fame Pass di bawah itu)
+  const coinsLama = adaLama ? angka(lama.coins, 0) : 1200000;
+  sv.coins = Math.max(0, Math.min(Math.floor(angka(sv.coins, coinsLama)), coinsLama + 20000000));
+  // Fame Pass & Premium hanya bertambah dari pembayaran lunas di server
+  sv.elite = Math.max(0, Math.min(Math.floor(angka(sv.elite, 0)), adaLama ? angka(lama.elite, 0) : 0));
+  sv.premiumUntil = Math.min(angka(sv.premiumUntil, 0), adaLama ? angka(lama.premiumUntil, 0) : 0);
+  sv.skin = false; // Emas Legenda sudah dihapus
+  // Item premium tidak bisa bertambah dari save
+  for (const k of ['premiumJerseys','premiumLogos','premiumFrames']) {
+    const lamaArr = adaLama && Array.isArray(lama[k]) ? lama[k] : [];
+    sv[k] = (Array.isArray(sv[k]) ? sv[k] : []).filter(x => lamaArr.includes(x));
+  }
+  // Pemain: rating/potensial mentok 99, umur wajar, skuad dibatasi
+  if (Array.isArray(sv.squad)) {
+    sv.squad = sv.squad.slice(0, 60);
+    for (const p of sv.squad) {
+      if (!p || typeof p !== 'object') continue;
+      if ('rat' in p) p.rat = Math.max(0, Math.min(99, angka(p.rat, 0)));
+      if ('pot' in p) p.pot = Math.max(0, Math.min(99, angka(p.pot, 0)));
+      if ('age' in p) p.age = Math.max(14, Math.min(45, angka(p.age, 20)));
+    }
+  }
+  return sv;
+}
 app.post('/api/save', cekToken, (req, res) => {
-  db.users[req.nama].save = req.body.save;
+  const u = db.users[req.nama];
+  const bersih = validasiSave(u.save, (req.body || {}).save);
+  if (!bersih) return res.status(400).json({ error: 'Save tidak valid' });
+  u.save = bersih;
   simpan();
-  res.json({ ok: true });
+  res.json({ ok: true, gems: bersih.gems, coins: bersih.coins });
 });
 
 
@@ -549,6 +587,10 @@ app.post('/api/rahasia', (req,res)=>{
   res.json({ok:true,pesan:"Berhasil, "+jumlah+" diamond masuk ke "+kunci+". Total sekarang "+u.save.gems});
 });
 
+
+
+// ===== KEBIJAKAN PRIVASI (link untuk Play Store) =====
+app.get('/privasi', (req,res)=>{ res.type('html').send("<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Kebijakan Privasi \u2014 FAM World</title>\n<style>body{font-family:system-ui,sans-serif;background:#0a0f1c;color:#e2e8f0;margin:0;padding:28px 20px 48px;line-height:1.65}\nmain{max-width:640px;margin:auto}h1{font-style:italic;margin:0 0 4px}.sub{color:#94a3b8;font-size:13px;font-weight:700}\nh2{color:#f5b942;font-size:16px;margin:22px 0 6px}ul{padding-left:20px}li{margin:5px 0}</style></head>\n<body><main><h1>Kebijakan Privasi</h1>\n<p class=\"sub\">FAM World \u2014 Football Arena Manager \u2022 Terakhir diperbarui 30 Desember 2026</p>\n<p>Kebijakan ini menjelaskan data apa yang dikumpulkan FAM World, untuk apa dipakai, dan hakmu atas data itu. Dengan membuat akun dan bermain, kamu menyetujui kebijakan ini.</p>\n<h2>1. Data yang kami kumpulkan</h2>\n<ul>\n<li><b>Data akun:</b> nama akun (email yang kamu pakai untuk masuk) dan kata sandi. Kata sandi tidak disimpan dalam bentuk asli, melainkan dalam bentuk hash yang tidak bisa dibaca kembali.</li>\n<li><b>Data permainan:</b> nama manager, nama klub, skuad, taktik, saldo coin dan Diamond, progres musim, pencapaian, dan pengaturanmu. Data ini disimpan di server agar save-mu bisa dibuka lagi di perangkat mana pun.</li>\n<li><b>Foto profil:</b> hanya jika kamu sendiri mengunggahnya sebagai foto manager.</li>\n<li><b>Chat:</b> pesan yang kamu kirim di chat asosiasi dan fitur sosial lain, beserta nama manager pengirimnya.</li>\n<li><b>Data pembayaran:</b> pembelian Diamond, Fame Pass, dan Premium diproses oleh Midtrans. Kami hanya menerima status pembayaran (lunas/gagal) dan jumlahnya. Kami tidak pernah menerima atau menyimpan nomor kartu, PIN, atau data perbankanmu.</li>\n<li><b>Data di perangkat:</b> game menyimpan cadangan save dan pengaturan di penyimpanan lokal perangkatmu (local storage) agar game tetap bisa dibuka saat koneksi bermasalah.</li>\n</ul>\n<p>Kami tidak mengumpulkan lokasi GPS, kontak, daftar aplikasi, atau data iklan. Game ini tidak memakai layanan analitik atau pelacak iklan pihak ketiga.</p>\n<h2>2. Untuk apa data dipakai</h2>\n<ul>\n<li>Menjalankan akun dan menyimpan progres permainanmu di server.</li>\n<li>Menampilkan klub dan manager lain di liga, klasemen, pencarian, dan asosiasi.</li>\n<li>Memproses pembelian dan memberikan Diamond/Fame Pass/Premium yang kamu beli.</li>\n<li>Mencegah kecurangan, misalnya memvalidasi save yang dikirim ke server.</li>\n</ul>\n<h2>3. Data yang terlihat pemain lain</h2>\n<p>Nama manager, nama klub, logo, foto profil (jika diunggah), level manager, dan isi chat yang kamu kirim dapat dilihat pemain lain. Jangan membagikan data pribadi seperti nomor telepon, alamat, atau kata sandi di chat maupun nama klub.</p>\n<h2>4. Berbagi data ke pihak lain</h2>\n<p>Kami tidak menjual data pribadimu. Data hanya dibagikan ke penyedia layanan yang menjalankan game ini: penyedia server tempat save disimpan, dan Midtrans untuk memproses pembayaran. Data juga dapat dibuka jika diwajibkan oleh hukum.</p>\n<h2>5. Keamanan</h2>\n<p>Kata sandi disimpan dalam bentuk hash, akses save memerlukan token akunmu, dan saldo Diamond/Fame Pass/Premium hanya dapat bertambah dari server. Meski begitu, tidak ada sistem yang 100% aman, jadi gunakan kata sandi yang tidak dipakai di layanan lain dan jangan bagikan ke siapa pun.</p>\n<h2>6. Penyimpanan dan penghapusan</h2>\n<p>Data akun dan save disimpan selama akunmu aktif. Kamu dapat meminta penghapusan akun beserta seluruh datanya dengan menghubungi pengembang lewat email <a href=\"mailto:sugafamworld@gmail.com\" style=\"color:#f5b942\">sugafamworld@gmail.com</a>. Setelah dihapus, progres permainan tidak dapat dikembalikan.</p>\n<h2>7. Anak-anak</h2>\n<p>Game ini tidak ditujukan untuk anak di bawah 13 tahun. Jika kamu orang tua dan mengetahui anakmu membuat akun, hubungi kami untuk penghapusan data.</p>\n<h2>8. Perubahan kebijakan</h2>\n<p>Kebijakan ini dapat diperbarui. Perubahan penting akan ditampilkan di dalam game, dan tanggal pembaruan di atas akan diganti.</p>\n<h2>9. Kontak</h2>\n<p>Pertanyaan soal privasi dan permintaan penghapusan data: hubungi pengembang (SUGAPAY) lewat email <a href=\"mailto:sugafamworld@gmail.com\" style=\"color:#f5b942\">sugafamworld@gmail.com</a>.</p></main></body></html>"); });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Server FAM jalan di port ' + PORT));
