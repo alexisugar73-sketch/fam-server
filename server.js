@@ -745,7 +745,7 @@ function cariPemain(u, id) {
 }
 function nilaiPemain(p) { return Math.max(1, angka(p.val) || angka(p.rat) * 100000); }
 function barterAdil(pSaya, pDia, coin) {
-  const a = nilaiPemain(pSaya) + coin, b = nilaiPemain(pDia);
+  const a = nilaiPemain(pSaya) + Math.max(0, coin), b = nilaiPemain(pDia);
   return Math.min(a, b) / Math.max(a, b) >= 0.6;
 }
 app.get('/api/barter/klub', cekToken, (req, res) => {
@@ -759,7 +759,23 @@ app.get('/api/barter/klub', cekToken, (req, res) => {
   res.json({ ok: true, akun: kunci, manager: sv.manager || kunci, klub: sv.clubName || '',
     squad: daftar('squad') });
 });
-app.post('/api/barter/buat', cekToken, (req, res) => {
+app.get('/api/barter/cari-pemain', cekToken, (req, res) => {
+  const nama = String(req.query.nama || '').trim().toLowerCase();
+  const rat = Math.floor(Number(req.query.rat) || 0);
+  for (const akunNama of Object.keys(db.users)) {
+    if (akunNama === req.nama) continue;
+    const sv = db.users[akunNama].save || {};
+    for (const w of ['squad','academy','legends'])
+      for (const p of (Array.isArray(sv[w]) ? sv[w] : []))
+        if (p && String(p.name || '').trim().toLowerCase() === nama &&
+            (!rat || Math.abs(angka(p.rat) - rat) <= 2))
+          return res.json({ ok: true, akun: akunNama, manager: sv.manager || akunNama,
+            klub: sv.clubName || '', pemain: { id: p.id, name: p.name, pos: p.pos,
+              rat: angka(p.rat), age: angka(p.age), val: nilaiPemain(p) } });
+  }
+  res.json({ ok: false, pesan: 'Pemain ini bukan milik manager online, barter hanya untuk pemain manager lain' });
+});
+app.post('/api/barter/buat' , cekToken, (req, res) => {
   const b = req.body || {};
   const saya = db.users[req.nama];
   const ke = String(b.ke || '');
@@ -769,9 +785,8 @@ app.post('/api/barter/buat', cekToken, (req, res) => {
     return res.json({ ok: false, pesan: 'Barter ditolak: akun terdeteksi satu perangkat/jaringan' });
   const pSaya = cariPemain(saya, b.pemainSayaId), pDia = cariPemain(dia, b.pemainDiaId);
   if (!pSaya || !pDia) return res.json({ ok: false, pesan: 'Pemain sudah tidak ada di skuad' });
-  const coin = Math.floor(Number(b.coin) || 0);
+  const coin = Math.max(0, Math.floor(Number(b.coin) || 0));
   if (coin > angka((saya.save || {}).coins)) return res.json({ ok: false, pesan: 'Coin tidak cukup' });
-  if (-coin > angka((dia.save || {}).coins)) return res.json({ ok: false, pesan: 'Coin manager tujuan tidak cukup' });
   if (!barterAdil(pSaya.pemain, pDia.pemain, coin))
     return res.json({ ok: false, pesan: 'Barter terlalu timpang, tambah coin atau ganti pemain' });
   if (!Array.isArray(db.barter)) db.barter = [];
@@ -784,6 +799,11 @@ app.post('/api/barter/buat', cekToken, (req, res) => {
     ratSaya: angka(pSaya.pemain.rat), ratDia: angka(pDia.pemain.rat),
     coin, status: 'menunggu', waktu: Date.now(), induk: b.induk || null };
   db.barter.unshift(tawaran); db.barter = db.barter.slice(0, 200);
+  if (dia.save) { if (!Array.isArray(dia.save.inbox)) dia.save.inbox = [];
+    dia.save.inbox.unshift({ id: 'barter-tawaran-' + tawaran.id, title: '\u{1F501} Tawaran Barter',
+      body: req.nama + ' menawarkan ' + tawaran.namaSaya + ' ditukar ' + tawaran.namaDia +
+        '. Buka profil pemain mana pun lalu pencet Barter untuk menjawab.',
+      label: 'Transfer', at: Date.now(), read: false }); }
   simpan();
   res.json({ ok: true, pesan: 'Tawaran barter terkirim ke ' + ke, tawaran });
 });
@@ -804,13 +824,13 @@ app.post('/api/barter/jawab', cekToken, (req, res) => {
     t.status = 'dinego'; simpan();
     req.body = { ke: t.dari, pemainSayaId: b.pemainSayaId || t.pemainDiaId,
       pemainDiaId: b.pemainDiaId || t.pemainSayaId,
-      coin: Math.floor(Number(b.coin) || 0), induk: t.id };
+      coin: Math.max(0, Math.floor(Number(b.coin) || 0)), induk: t.id };
     // pakai ulang handler buat lewat pemanggilan internal sederhana
     const saya = db.users[req.nama], dia = db.users[t.dari];
     const pSaya = cariPemain(saya, req.body.pemainSayaId), pDia = cariPemain(dia, req.body.pemainDiaId);
     if (!pSaya || !pDia) { t.status = 'menunggu'; simpan();
       return res.json({ ok: false, pesan: 'Pemain nego sudah tidak ada di skuad' }); }
-    if (req.body.coin > angka((saya.save || {}).coins) || -req.body.coin > angka((dia.save || {}).coins)) { t.status = 'menunggu'; simpan();
+    if (req.body.coin > angka((saya.save || {}).coins)) { t.status = 'menunggu'; simpan();
       return res.json({ ok: false, pesan: 'Coin tidak cukup' }); }
     if (!barterAdil(pSaya.pemain, pDia.pemain, req.body.coin)) { t.status = 'menunggu'; simpan();
       return res.json({ ok: false, pesan: 'Nego terlalu timpang, tambah coin atau ganti pemain' }); }
@@ -830,8 +850,8 @@ app.post('/api/barter/jawab', cekToken, (req, res) => {
   const pPenerima = cariPemain(penerima, t.pemainDiaId);
   if (!pPengirim || !pPenerima) { t.status = 'gagal'; simpan();
     return res.json({ ok: false, pesan: 'Pemain sudah berpindah, barter batal' }); }
-  if (t.coin > angka((pengirim.save || {}).coins) || -t.coin > angka((penerima.save || {}).coins))
-    return res.json({ ok: false, pesan: 'Coin salah satu pihak sudah tidak cukup' });
+  if (t.coin > angka((pengirim.save || {}).coins))
+    return res.json({ ok: false, pesan: 'Coin pengirim sudah tidak cukup' });
   if (!barterAdil(pPengirim.pemain, pPenerima.pemain, t.coin))
     return res.json({ ok: false, pesan: 'Barter terlalu timpang' });
   const pemainA = pengirim.save[pPengirim.wadah].splice(pPengirim.indeks, 1)[0];
