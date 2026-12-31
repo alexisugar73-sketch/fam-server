@@ -111,6 +111,43 @@ function catatPemain(namaAkun, sv) {
       db.pemilikPemain[p.id] = namaAkun;
     }
 }
+// Pemain hasil barter/lelang: dijaga server supaya tidak tertimpa autosave HP yang belum tahu
+function pindahkan(uAsal, uTujuan, pemain) {
+  const id = String(pemain.id);
+  uAsal.keluar = uAsal.keluar || {}; uAsal.keluar[id] = 1;
+  uAsal.masuk = (uAsal.masuk || []).filter(x => String(x.pemain.id) !== id);
+  if (uTujuan.keluar) delete uTujuan.keluar[id];
+  uTujuan.masukNo = (uTujuan.masukNo || 0) + 1;
+  uTujuan.masuk = [...(uTujuan.masuk || []), { no: uTujuan.masukNo, pemain: { ...pemain, starter: false } }].slice(-100);
+  // supaya rating pemain kiriman tidak dipotong validasi saat disimpan HP
+  if (uTujuan.validasi && uTujuan.validasi.pemain)
+    uTujuan.validasi.pemain[id] = { rat: angka(pemain.rat), pot: angka(pemain.pot), sejak: 0, ratDasar: angka(pemain.rat) };
+}
+function terapkanPindah(u, sv) {
+  if (u.keluar) for (const w of ['squad','academy','legends'])
+    if (Array.isArray(sv[w])) sv[w] = sv[w].filter(p => !p || !u.keluar[String(p.id)]);
+  const sudah = angka(sv.masukKe);
+  for (const m of (u.masuk || []))
+    if (m.no > sudah && Array.isArray(sv.squad) && !['squad','academy','legends'].some(w => Array.isArray(sv[w]) && sv[w].some(p => p && String(p.id) === String(m.pemain.id))))
+      sv.squad.push({ ...m.pemain });
+}
+// Hapus akun beserta jejaknya, supaya lelang/barter tidak error dan nama lama tidak mewarisi pembelian
+function hapusAkun(nama) {
+  delete db.users[nama];
+  if (db.liga && db.liga.clubs) delete db.liga.clubs[nama];
+  db.barter = (db.barter || []).filter(t => t.dari !== nama && t.ke !== nama);
+  db.lelang = (db.lelang || []).filter(l => l.dari !== nama);
+  for (const l of db.lelang) if (l.penawar === nama) { l.penawar = null; if (l.status === 'jalan') l.status = 'batal'; }
+  for (const u of Object.values(db.users))
+    for (const k of ['teman','mintaMasuk','mintaKeluar']) if (Array.isArray(u[k])) u[k] = u[k].filter(n => n !== nama);
+  for (const [k, a] of Object.entries(db.asosiasi || {})) {
+    a.anggota = (a.anggota || []).filter(n => n !== nama); if (a.ketua === nama) a.ketua = a.anggota[0] || null; if (a.wakil === nama) a.wakil = null;
+    if (!a.anggota.length) delete db.asosiasi[k];
+  }
+  for (const o of Object.values(db.orders || {})) if (o.nama === nama) o.nama = '(dihapus)';
+  db.chatGlobal = (db.chatGlobal || []).filter(m => m.akun !== nama);
+  for (const [id, n] of Object.entries(db.pemilikPemain || {})) if (n === nama) delete db.pemilikPemain[id];
+}
 function terimaSave(u, sv) {
   akun(u);
   const dilihat = Math.min(u.kreditNo, Math.max(u.kreditDilihat, angka(sv.kreditKe)));
@@ -127,7 +164,11 @@ function terimaSave(u, sv) {
   if (MODE_TESTER) u.sah.premium = Math.max(u.sah.premium, angka(sv.premiumUntil));
   u.kreditDilihat = dilihat;
   // kreditKe tetap angka milik HP sampai HP mengambil save terbaru
-  terapkanSesuai(u, sv); masukPengumuman(sv);
+  terapkanSesuai(u, sv); terapkanPindah(u, sv); masukPengumuman(sv);
+  { const terlihat = new Set();
+    for (const w of ['squad','academy','legends'])
+      if (Array.isArray(sv[w])) sv[w] = sv[w].filter(p => { if (!p || !p.id) return true;
+        const id = String(p.id); if (terlihat.has(id)) return false; terlihat.add(id); return true; }); }
   if (u.sah.coins === undefined) u.sah.coins = angka(sv.coins ?? 1200000);
   u.sah.coins = Math.max(0, angka(sv.coins) + tc);
   u.save = { ...sv, gems: u.sah.gems, elite: u.sah.elite, premiumUntil: u.sah.premium, coins: u.sah.coins, kreditKe: dilihat };
@@ -140,7 +181,7 @@ app.post('/api/daftar', batasi(10), (req, res) => {
   if (typeof nama !== 'string' || nama.length > 40 || nama in {} || /[<>]/.test(nama)) return res.status(400).json({ error: 'Nama tidak boleh dipakai' });
   if (adaUser(nama)) return res.status(400).json({ error: 'Nama sudah dipakai' });
   const token = tokenBaru();
-  db.users[nama] = { sandi: hash(sandi), token, save: null };
+  db.users[nama] = { sandi: hash(sandi), token, tokens: [token], save: null };
   simpan();
   res.json({ token });
 });
@@ -152,14 +193,14 @@ app.post('/api/masuk', batasi(20), (req, res) => {
   if (!u || !cocokSandi(sandi || '', u.sandi)) return res.status(401).json({ error: 'Nama atau kata sandi salah' });
   if (u.ban) return res.status(403).json({ error: 'Akun diblokir pemilik' });
   if (!u.sandi.startsWith('s1$')) u.sandi = hash(sandi);
-  u.token = tokenBaru(); u.ipTerakhir = req.ip || '';
+  u.token = tokenBaru(); u.tokens = [...(Array.isArray(u.tokens) ? u.tokens : []), u.token].slice(-5); u.ipTerakhir = req.ip || '';
   simpan();
   res.json({ token: u.token });
 });
 
 function cekToken(req, res, next) {
   const token = req.headers.authorization;
-  const nama = Object.keys(db.users).find(n => db.users[n].token === token);
+  const nama = token ? Object.keys(db.users).find(n => db.users[n].token === token || (Array.isArray(db.users[n].tokens) && db.users[n].tokens.includes(token))) : null;
   if (!nama) return res.status(401).json({ error: 'Belum masuk' });
   if (db.users[nama].ban) return res.status(403).json({ error: 'Akun diblokir pemilik' });
   req.nama = nama;
@@ -169,7 +210,7 @@ function cekToken(req, res, next) {
 // Ambil save dari server
 app.get('/api/save', cekToken, (req, res) => {
   const u = akun(db.users[req.nama]);
-  if (u.save) { tempel(u, u.save); if (db.pengumuman) u.save.pengumumanPemilik = db.pengumuman; }
+  if (u.save) { tempel(u, u.save); u.save.masukKe = u.masukNo || 0; if (db.pengumuman) u.save.pengumumanPemilik = db.pengumuman; }
   res.json({ save: u.save });
 });
 
@@ -708,7 +749,7 @@ app.get('/api/barter/cari-pemain', cekToken, (req, res) => {
 app.get('/api/barter/daftar', cekToken, (req, res) => {
   const masuk = db.barter.filter(t => t.ke === req.nama && t.status === 'menunggu').map(t => {
     const a = cariPemainAkun(t.dari, t.pemainSayaId), b = cariPemainAkun(t.ke, t.pemainDiaId);
-    return { id: t.id, dari: (db.users[t.dari].save || {}).manager || t.dari,
+    return { id: t.id, dari: ((db.users[t.dari] || {}).save || {}).manager || t.dari,
       namaSaya: a ? a.name : '?', ratSaya: a ? a.rat : 0, namaDia: b ? b.name : '?', ratDia: b ? b.rat : 0, coin: t.coin };
   });
   res.json({ masuk });
@@ -763,6 +804,7 @@ app.post('/api/barter/jawab', cekToken, (req, res) => {
   uKe.save.squad = uKe.save.squad.filter(p => String(p.id) !== String(pKe.id));
   uDari.save.squad.push({ ...pKe, starter: false });
   uKe.save.squad.push({ ...pDari, starter: false });
+  pindahkan(uDari, uKe, pDari); pindahkan(uKe, uDari, pKe);
   if (t.coin) { kredit(uDari, 0, 0, 0, -t.coin); kredit(uKe, 0, 0, 0, t.coin); }
   t.status = 'selesai'; simpan();
   res.json({ ok: true, pesan: 'Barter selesai, pemain sudah bertukar.' });
@@ -844,11 +886,12 @@ function selesaikanLelang() {
     const penjual = db.users[l.dari];
     const pemain = penjual ? cariPemainAkun(l.dari, l.pemainId) : null;
     if (!l.penawar || !pemain) { l.status = 'batal'; continue; }
-    const pembeli = db.users[l.penawar]; akun(pembeli); akun(penjual);
+    const pembeli = db.users[l.penawar]; if (!pembeli || !pembeli.save) { l.status = 'batal'; continue; } akun(pembeli); akun(penjual);
     if ((pembeli.sah.coins || 0) < l.tawaran) { l.status = 'batal'; continue; }
     penjual.save.squad = penjual.save.squad.filter(p => String(p.id) !== String(pemain.id));
     if (!Array.isArray(pembeli.save.squad)) pembeli.save.squad = [];
     pembeli.save.squad.push({ ...pemain, starter: false });
+    pindahkan(penjual, pembeli, pemain);
     kredit(pembeli, 0, 0, 0, -l.tawaran); kredit(penjual, 0, 0, 0, l.tawaran);
     l.status = 'selesai';
   }
@@ -856,7 +899,7 @@ function selesaikanLelang() {
 }
 app.get('/api/lelang/daftar', cekToken, (req, res) => {
   selesaikanLelang();
-  const daftar = db.lelang.filter(l => l.status === 'jalan').map(l => ({
+  const daftar = db.lelang.filter(l => l.status === 'jalan' && db.users[l.dari]).map(l => ({
     id: l.id, penjual: (db.users[l.dari].save || {}).manager || l.dari,
     klub: (db.users[l.dari].save || {}).clubName || '', pemain: l.snapshot,
     tawaran: l.tawaran, penawarSaya: l.penawar === req.nama, punyaSaya: l.dari === req.nama,
@@ -1354,7 +1397,7 @@ app.post('/api/rahasia', batasi(5), (req,res)=>{
   }
   if (b.jenis==='hapus-akun') {
     if (b.konfirmasi!=='HAPUS') return res.json({ok:false,pesan:"Ketik HAPUS dulu untuk konfirmasi"});
-    delete db.users[kunci]; simpan();
+    hapusAkun(kunci); simpan();
     return res.json({ok:true,pesan:"Akun "+kunci+" terhapus permanen dari server"});
   }
   if (b.jenis==='lihat') {
@@ -1419,7 +1462,7 @@ app.post('/api/rahasia', batasi(5), (req,res)=>{
 app.get('/privasi', (req,res)=>{ res.type('html').send("<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Kebijakan Privasi \u2014 FAM World</title>\n<style>body{font-family:system-ui,sans-serif;background:#0a0f1c;color:#e2e8f0;margin:0;padding:28px 20px 48px;line-height:1.65}\nmain{max-width:640px;margin:auto}h1{font-style:italic;margin:0 0 4px}.sub{color:#94a3b8;font-size:13px;font-weight:700}\nh2{color:#f5b942;font-size:16px;margin:22px 0 6px}ul{padding-left:20px}li{margin:5px 0}</style></head>\n<body><main><h1>Kebijakan Privasi</h1>\n<p class=\"sub\">FAM World \u2014 Football Arena Manager \u2022 Terakhir diperbarui 30 Desember 2026</p>\n<p>Kebijakan ini menjelaskan data apa yang dikumpulkan FAM World, untuk apa dipakai, dan hakmu atas data itu. Dengan membuat akun dan bermain, kamu menyetujui kebijakan ini.</p>\n<h2>1. Data yang kami kumpulkan</h2>\n<ul>\n<li><b>Data akun:</b> nama akun (email yang kamu pakai untuk masuk) dan kata sandi. Kata sandi tidak disimpan dalam bentuk asli, melainkan dalam bentuk hash yang tidak bisa dibaca kembali.</li>\n<li><b>Data permainan:</b> nama manager, nama klub, skuad, taktik, saldo coin dan Diamond, progres musim, pencapaian, dan pengaturanmu. Data ini disimpan di server agar save-mu bisa dibuka lagi di perangkat mana pun.</li>\n<li><b>Foto profil:</b> hanya jika kamu sendiri mengunggahnya sebagai foto manager.</li>\n<li><b>Chat:</b> pesan yang kamu kirim di chat asosiasi dan fitur sosial lain, beserta nama manager pengirimnya.</li>\n<li><b>Data pembayaran:</b> pembelian Diamond, Fame Pass, dan Premium diproses oleh Midtrans. Kami hanya menerima status pembayaran (lunas/gagal) dan jumlahnya. Kami tidak pernah menerima atau menyimpan nomor kartu, PIN, atau data perbankanmu.</li>\n<li><b>Data di perangkat:</b> game menyimpan cadangan save dan pengaturan di penyimpanan lokal perangkatmu (local storage) agar game tetap bisa dibuka saat koneksi bermasalah.</li>\n</ul>\n<p>Kami tidak mengumpulkan lokasi GPS, kontak, daftar aplikasi, atau data iklan. Game ini tidak memakai layanan analitik atau pelacak iklan pihak ketiga.</p>\n<h2>2. Untuk apa data dipakai</h2>\n<ul>\n<li>Menjalankan akun dan menyimpan progres permainanmu di server.</li>\n<li>Menampilkan klub dan manager lain di liga, klasemen, pencarian, dan asosiasi.</li>\n<li>Memproses pembelian dan memberikan Diamond/Fame Pass/Premium yang kamu beli.</li>\n<li>Mencegah kecurangan, misalnya memvalidasi save yang dikirim ke server.</li>\n</ul>\n<h2>3. Data yang terlihat pemain lain</h2>\n<p>Nama manager, nama klub, logo, foto profil (jika diunggah), level manager, dan isi chat yang kamu kirim dapat dilihat pemain lain. Jangan membagikan data pribadi seperti nomor telepon, alamat, atau kata sandi di chat maupun nama klub.</p>\n<h2>4. Berbagi data ke pihak lain</h2>\n<p>Kami tidak menjual data pribadimu. Data hanya dibagikan ke penyedia layanan yang menjalankan game ini: penyedia server tempat save disimpan, dan Midtrans untuk memproses pembayaran. Data juga dapat dibuka jika diwajibkan oleh hukum.</p>\n<h2>5. Keamanan</h2>\n<p>Kata sandi disimpan dalam bentuk hash, akses save memerlukan token akunmu, dan saldo Diamond/Fame Pass/Premium hanya dapat bertambah dari server. Meski begitu, tidak ada sistem yang 100% aman, jadi gunakan kata sandi yang tidak dipakai di layanan lain dan jangan bagikan ke siapa pun.</p>\n<h2>6. Penyimpanan dan penghapusan</h2>\n<p>Data akun dan save disimpan selama akunmu aktif. Kamu dapat meminta penghapusan akun beserta seluruh datanya dengan menghubungi pengembang lewat email <a href=\"mailto:sugafamworld@gmail.com\" style=\"color:#f5b942\">sugafamworld@gmail.com</a>. Setelah dihapus, progres permainan tidak dapat dikembalikan.</p>\n<h2>7. Anak-anak</h2>\n<p>Game ini tidak ditujukan untuk anak di bawah 13 tahun. Jika kamu orang tua dan mengetahui anakmu membuat akun, hubungi kami untuk penghapusan data.</p>\n<h2>8. Perubahan kebijakan</h2>\n<p>Kebijakan ini dapat diperbarui. Perubahan penting akan ditampilkan di dalam game, dan tanggal pembaruan di atas akan diganti.</p>\n<h2>9. Kontak</h2>\n<p>Pertanyaan soal privasi dan permintaan penghapusan data: hubungi pengembang (SUGAPAY) lewat email <a href=\"mailto:sugafamworld@gmail.com\" style=\"color:#f5b942\">sugafamworld@gmail.com</a>.</p></main></body></html>"); });
 
 // ===== HAPUS AKUN (syarat Play Store) =====
-app.post('/api/hapus-akun', cekToken, (req,res)=>{ delete db.users[req.nama]; simpan(); res.json({ok:true,pesan:'Akun dan seluruh data terhapus'}); });
+app.post('/api/hapus-akun', cekToken, (req,res)=>{ hapusAkun(req.nama); simpan(); res.json({ok:true,pesan:'Akun dan seluruh data terhapus'}); });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Server FAM jalan di port ' + PORT));
