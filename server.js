@@ -290,6 +290,7 @@ function validasiSave(lama, baru, u) {
       for (const R of ['academy','fitness','psikolog','medical']) {
         if (lama.staff && lama.staff[R]) total += GAJI[Math.min(4, Math.max(0, angka(lama.staffLevel && lama.staffLevel[R], 2)))];
         if (lama.staff2 && lama.staff2[R]) total += GAJI[Math.min(4, Math.max(0, angka(lama.staff2[R].level, 2)))];
+        if (angka(lama.premiumUntil,0) > Date.now()) for (const k of ['staff3','staff4']) if (lama[k] && lama[k][R]) total += GAJI[Math.min(4, Math.max(0, angka(lama[k][R].level, 2)))];
       }
       total *= Math.min(4, musimBaru - musimLama);
       if (total > 0) {
