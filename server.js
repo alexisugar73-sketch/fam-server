@@ -733,6 +733,125 @@ app.post('/api/asosiasi/perluas', cekToken, (req,res)=>{
 // Batal/dihapus: spin gacha, pity GOAT.
 // Diamond hasil curang yang terlanjur masuk: kurangi lewat /rahasia isi angka minus, misal -500.
 
+
+// ===== BARTER PEMAIN manager ke manager (server yang mengeksekusi) =====
+function cariPemain(u, id) {
+  for (const w of ['squad','academy','legends']) {
+    const arr = (u.save && Array.isArray(u.save[w])) ? u.save[w] : [];
+    const i = arr.findIndex(p => p && p.id === id);
+    if (i >= 0) return { wadah: w, indeks: i, pemain: arr[i] };
+  }
+  return null;
+}
+function nilaiPemain(p) { return Math.max(1, angka(p.val) || angka(p.rat) * 100000); }
+function barterAdil(pSaya, pDia, coin) {
+  const a = nilaiPemain(pSaya) + coin, b = nilaiPemain(pDia);
+  return Math.min(a, b) / Math.max(a, b) >= 0.6;
+}
+app.get('/api/barter/klub', cekToken, (req, res) => {
+  const target = String(req.query.nama || '').trim();
+  const kunci = Object.keys(db.users).find(n => n.toLowerCase() === target.toLowerCase() ||
+    (((db.users[n].save || {}).manager || '').toLowerCase() === target.toLowerCase()));
+  if (!kunci) return res.json({ ok: false, pesan: 'Manager tidak ditemukan' });
+  const sv = db.users[kunci].save || {};
+  const daftar = w => (Array.isArray(sv[w]) ? sv[w] : []).filter(Boolean)
+    .map(p => ({ id: p.id, name: p.name, pos: p.pos, rat: angka(p.rat), age: angka(p.age), val: nilaiPemain(p) }));
+  res.json({ ok: true, akun: kunci, manager: sv.manager || kunci, klub: sv.clubName || '',
+    squad: daftar('squad') });
+});
+app.post('/api/barter/buat', cekToken, (req, res) => {
+  const b = req.body || {};
+  const saya = db.users[req.nama];
+  const ke = String(b.ke || '');
+  const dia = db.users[ke];
+  if (!dia || ke === req.nama) return res.json({ ok: false, pesan: 'Manager tujuan tidak valid' });
+  if (saya.ipTerakhir && saya.ipTerakhir === dia.ipTerakhir)
+    return res.json({ ok: false, pesan: 'Barter ditolak: akun terdeteksi satu perangkat/jaringan' });
+  const pSaya = cariPemain(saya, b.pemainSayaId), pDia = cariPemain(dia, b.pemainDiaId);
+  if (!pSaya || !pDia) return res.json({ ok: false, pesan: 'Pemain sudah tidak ada di skuad' });
+  const coin = Math.floor(Number(b.coin) || 0);
+  if (coin > angka((saya.save || {}).coins)) return res.json({ ok: false, pesan: 'Coin tidak cukup' });
+  if (-coin > angka((dia.save || {}).coins)) return res.json({ ok: false, pesan: 'Coin manager tujuan tidak cukup' });
+  if (!barterAdil(pSaya.pemain, pDia.pemain, coin))
+    return res.json({ ok: false, pesan: 'Barter terlalu timpang, tambah coin atau ganti pemain' });
+  if (!Array.isArray(db.barter)) db.barter = [];
+  const terkunci = db.barter.some(t => t.status === 'menunggu' &&
+    [t.pemainSayaId, t.pemainDiaId].some(id => id === b.pemainSayaId || id === b.pemainDiaId));
+  if (terkunci) return res.json({ ok: false, pesan: 'Salah satu pemain sedang dalam tawaran lain' });
+  const tawaran = { id: 'barter-' + Date.now() + '-' + Math.floor(Math.random() * 99999),
+    dari: req.nama, ke, pemainSayaId: b.pemainSayaId, pemainDiaId: b.pemainDiaId,
+    namaSaya: pSaya.pemain.name, namaDia: pDia.pemain.name,
+    ratSaya: angka(pSaya.pemain.rat), ratDia: angka(pDia.pemain.rat),
+    coin, status: 'menunggu', waktu: Date.now(), induk: b.induk || null };
+  db.barter.unshift(tawaran); db.barter = db.barter.slice(0, 200);
+  simpan();
+  res.json({ ok: true, pesan: 'Tawaran barter terkirim ke ' + ke, tawaran });
+});
+app.get('/api/barter/daftar', cekToken, (req, res) => {
+  const semua = Array.isArray(db.barter) ? db.barter : [];
+  res.json({ ok: true,
+    masuk: semua.filter(t => t.ke === req.nama && t.status === 'menunggu'),
+    keluar: semua.filter(t => t.dari === req.nama && t.status === 'menunggu') });
+});
+app.post('/api/barter/jawab', cekToken, (req, res) => {
+  const b = req.body || {};
+  const t = (db.barter || []).find(x => x.id === b.id && x.status === 'menunggu');
+  if (!t || t.ke !== req.nama) return res.json({ ok: false, pesan: 'Tawaran tidak ditemukan' });
+  if (b.aksi === 'tolak') { t.status = 'ditolak'; simpan();
+    return res.json({ ok: true, pesan: 'Tawaran ditolak' }); }
+  if (b.aksi === 'nego') {
+    // nego = tawaran balik: peran bertukar, pemain/coin boleh diganti yang nego
+    t.status = 'dinego'; simpan();
+    req.body = { ke: t.dari, pemainSayaId: b.pemainSayaId || t.pemainDiaId,
+      pemainDiaId: b.pemainDiaId || t.pemainSayaId,
+      coin: Math.floor(Number(b.coin) || 0), induk: t.id };
+    // pakai ulang handler buat lewat pemanggilan internal sederhana
+    const saya = db.users[req.nama], dia = db.users[t.dari];
+    const pSaya = cariPemain(saya, req.body.pemainSayaId), pDia = cariPemain(dia, req.body.pemainDiaId);
+    if (!pSaya || !pDia) { t.status = 'menunggu'; simpan();
+      return res.json({ ok: false, pesan: 'Pemain nego sudah tidak ada di skuad' }); }
+    if (req.body.coin > angka((saya.save || {}).coins) || -req.body.coin > angka((dia.save || {}).coins)) { t.status = 'menunggu'; simpan();
+      return res.json({ ok: false, pesan: 'Coin tidak cukup' }); }
+    if (!barterAdil(pSaya.pemain, pDia.pemain, req.body.coin)) { t.status = 'menunggu'; simpan();
+      return res.json({ ok: false, pesan: 'Nego terlalu timpang, tambah coin atau ganti pemain' }); }
+    const balik = { id: 'barter-' + Date.now() + '-' + Math.floor(Math.random() * 99999),
+      dari: req.nama, ke: t.dari, pemainSayaId: req.body.pemainSayaId,
+      pemainDiaId: req.body.pemainDiaId, namaSaya: pSaya.pemain.name, namaDia: pDia.pemain.name,
+      ratSaya: angka(pSaya.pemain.rat), ratDia: angka(pDia.pemain.rat),
+      coin: req.body.coin, status: 'menunggu', waktu: Date.now(), induk: t.id };
+    db.barter.unshift(balik); simpan();
+    return res.json({ ok: true, pesan: 'Nego terkirim balik ke ' + t.dari, tawaran: balik });
+  }
+  if (b.aksi !== 'terima') return res.json({ ok: false, pesan: 'Aksi tidak dikenal' });
+  const pengirim = db.users[t.dari], penerima = db.users[t.ke];
+  if (pengirim.ipTerakhir && pengirim.ipTerakhir === penerima.ipTerakhir)
+    return res.json({ ok: false, pesan: 'Barter ditolak: akun terdeteksi satu perangkat/jaringan' });
+  const pPengirim = cariPemain(pengirim, t.pemainSayaId);
+  const pPenerima = cariPemain(penerima, t.pemainDiaId);
+  if (!pPengirim || !pPenerima) { t.status = 'gagal'; simpan();
+    return res.json({ ok: false, pesan: 'Pemain sudah berpindah, barter batal' }); }
+  if (t.coin > angka((pengirim.save || {}).coins) || -t.coin > angka((penerima.save || {}).coins))
+    return res.json({ ok: false, pesan: 'Coin salah satu pihak sudah tidak cukup' });
+  if (!barterAdil(pPengirim.pemain, pPenerima.pemain, t.coin))
+    return res.json({ ok: false, pesan: 'Barter terlalu timpang' });
+  const pemainA = pengirim.save[pPengirim.wadah].splice(pPengirim.indeks, 1)[0];
+  const pemainB = penerima.save[pPenerima.wadah].splice(pPenerima.indeks, 1)[0];
+  pemainA.starter = false; pemainB.starter = false;
+  penerima.save.squad.push(pemainA); pengirim.save.squad.push(pemainB);
+  pengirim.save.coins = angka(pengirim.save.coins) - t.coin;
+  penerima.save.coins = angka(penerima.save.coins) + t.coin;
+  for (const [u, teks] of [[pengirim, pemainB.name + ' masuk, ' + pemainA.name + ' pergi (barter)'],
+                           [penerima, pemainA.name + ' masuk, ' + pemainB.name + ' pergi (barter)']]) {
+    if (!Array.isArray(u.save.inbox)) u.save.inbox = [];
+    u.save.inbox.unshift({ id: 'barter-' + t.id, title: '\u{1F501} Barter Selesai',
+      body: teks, label: 'Transfer', at: Date.now(), read: false });
+  }
+  t.status = 'selesai';
+  catatPemain(t.ke, penerima.save); catatPemain(t.dari, pengirim.save);
+  simpan();
+  res.json({ ok: true, pesan: 'Barter selesai: ' + pemainA.name + ' <-> ' + pemainB.name });
+});
+
 // ===== PINTU RAHASIA PEMILIK: kunci hanya di Railway Variables =====
 app.get('/rahasia', (req,res)=>{
   res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
