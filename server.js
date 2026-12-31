@@ -135,7 +135,7 @@ app.post('/api/daftar', batasi(10), (req, res) => {
   const { nama, sandi } = req.body || {};
   if (!nama || !sandi) return res.status(400).json({ error: 'Nama dan kata sandi wajib diisi' });
   if (typeof nama !== 'string' || nama.length > 40 || nama in {} || /[<>]/.test(nama)) return res.status(400).json({ error: 'Nama tidak boleh dipakai' });
-  if (adaUser(nama)) return res.status(400).json({ error: 'Nama sudah dipakai' });
+  if (adaUser(nama) || Object.keys(db.users).some(n => n.trim().toLowerCase() === nama.trim().toLowerCase())) return res.status(400).json({ error: 'Nama sudah dipakai' });
   const token = tokenBaru();
   db.users[nama] = { sandi: hash(sandi), token, save: null };
   simpan();
@@ -144,9 +144,15 @@ app.post('/api/daftar', batasi(10), (req, res) => {
 
 // Masuk
 app.post('/api/masuk', batasi(20), (req, res) => {
-  const { nama, sandi } = req.body || {};
-  const u = adaUser(nama) ? db.users[nama] : null;
-  if (!u || !cocokSandi(sandi || '', u.sandi)) return res.status(401).json({ error: 'Nama atau kata sandi salah' });
+  const { sandi } = req.body || {};
+  const namaKetik = String((req.body || {}).nama || '').trim();
+  // Nama akun tidak peka huruf besar/kecil: email yang diketik beda kapital
+  // tetap ketemu akun yang sama (dulu harus persis sama, bikin gagal login).
+  const nama = adaUser(namaKetik) ? namaKetik
+    : Object.keys(db.users).find(n => n.trim().toLowerCase() === namaKetik.toLowerCase());
+  const u = nama ? db.users[nama] : null;
+  if (!u) return res.status(401).json({ error: 'Akun ' + namaKetik + ' tidak ditemukan. Cek lagi nama akun/emailnya.' });
+  if (!cocokSandi(sandi || '', u.sandi)) return res.status(401).json({ error: 'Kata sandi salah untuk akun ' + nama });
   if (u.ban) return res.status(403).json({ error: 'Akun diblokir pemilik' });
   if (!u.sandi.startsWith('s1$')) u.sandi = hash(sandi);
   u.token = tokenBaru(); u.ipTerakhir = req.ip || '';
