@@ -733,145 +733,6 @@ app.post('/api/asosiasi/perluas', cekToken, (req,res)=>{
 // Batal/dihapus: spin gacha, pity GOAT.
 // Diamond hasil curang yang terlanjur masuk: kurangi lewat /rahasia isi angka minus, misal -500.
 
-
-// ===== BARTER PEMAIN manager ke manager (server yang mengeksekusi) =====
-function cariPemain(u, id) {
-  for (const w of ['squad','academy','legends']) {
-    const arr = (u.save && Array.isArray(u.save[w])) ? u.save[w] : [];
-    const i = arr.findIndex(p => p && p.id === id);
-    if (i >= 0) return { wadah: w, indeks: i, pemain: arr[i] };
-  }
-  return null;
-}
-function nilaiPemain(p) { return Math.max(1, angka(p.val) || angka(p.rat) * 100000); }
-function barterAdil(pSaya, pDia, coin) {
-  const a = nilaiPemain(pSaya) + Math.max(0, coin), b = nilaiPemain(pDia);
-  return Math.min(a, b) / Math.max(a, b) >= 0.6;
-}
-app.get('/api/barter/klub', cekToken, (req, res) => {
-  const target = String(req.query.nama || '').trim();
-  const kunci = Object.keys(db.users).find(n => n.toLowerCase() === target.toLowerCase() ||
-    (((db.users[n].save || {}).manager || '').toLowerCase() === target.toLowerCase()));
-  if (!kunci) return res.json({ ok: false, pesan: 'Manager tidak ditemukan' });
-  const sv = db.users[kunci].save || {};
-  const daftar = w => (Array.isArray(sv[w]) ? sv[w] : []).filter(Boolean)
-    .map(p => ({ id: p.id, name: p.name, pos: p.pos, rat: angka(p.rat), age: angka(p.age), val: nilaiPemain(p) }));
-  res.json({ ok: true, akun: kunci, manager: sv.manager || kunci, klub: sv.clubName || '',
-    squad: daftar('squad') });
-});
-app.get('/api/barter/cari-pemain', cekToken, (req, res) => {
-  const nama = String(req.query.nama || '').trim().toLowerCase();
-  const rat = Math.floor(Number(req.query.rat) || 0);
-  for (const akunNama of Object.keys(db.users)) {
-    if (akunNama === req.nama) continue;
-    const sv = db.users[akunNama].save || {};
-    for (const w of ['squad','academy','legends'])
-      for (const p of (Array.isArray(sv[w]) ? sv[w] : []))
-        if (p && String(p.name || '').trim().toLowerCase() === nama &&
-            (!rat || Math.abs(angka(p.rat) - rat) <= 2))
-          return res.json({ ok: true, akun: akunNama, manager: sv.manager || akunNama,
-            klub: sv.clubName || '', pemain: { id: p.id, name: p.name, pos: p.pos,
-              rat: angka(p.rat), age: angka(p.age), val: nilaiPemain(p) } });
-  }
-  res.json({ ok: false, pesan: 'Pemain ini bukan milik manager online, barter hanya untuk pemain manager lain' });
-});
-app.post('/api/barter/buat' , cekToken, (req, res) => {
-  const b = req.body || {};
-  const saya = db.users[req.nama];
-  const ke = String(b.ke || '');
-  const dia = db.users[ke];
-  if (!dia || ke === req.nama) return res.json({ ok: false, pesan: 'Manager tujuan tidak valid' });
-  if (saya.ipTerakhir && saya.ipTerakhir === dia.ipTerakhir)
-    return res.json({ ok: false, pesan: 'Barter ditolak: akun terdeteksi satu perangkat/jaringan' });
-  const pSaya = cariPemain(saya, b.pemainSayaId), pDia = cariPemain(dia, b.pemainDiaId);
-  if (!pSaya || !pDia) return res.json({ ok: false, pesan: 'Pemain sudah tidak ada di skuad' });
-  const coin = Math.max(0, Math.floor(Number(b.coin) || 0));
-  if (coin > angka((saya.save || {}).coins)) return res.json({ ok: false, pesan: 'Coin tidak cukup' });
-  if (!barterAdil(pSaya.pemain, pDia.pemain, coin))
-    return res.json({ ok: false, pesan: 'Barter terlalu timpang, tambah coin atau ganti pemain' });
-  if (!Array.isArray(db.barter)) db.barter = [];
-  const terkunci = db.barter.some(t => t.status === 'menunggu' &&
-    [t.pemainSayaId, t.pemainDiaId].some(id => id === b.pemainSayaId || id === b.pemainDiaId));
-  if (terkunci) return res.json({ ok: false, pesan: 'Salah satu pemain sedang dalam tawaran lain' });
-  const tawaran = { id: 'barter-' + Date.now() + '-' + Math.floor(Math.random() * 99999),
-    dari: req.nama, ke, pemainSayaId: b.pemainSayaId, pemainDiaId: b.pemainDiaId,
-    namaSaya: pSaya.pemain.name, namaDia: pDia.pemain.name,
-    ratSaya: angka(pSaya.pemain.rat), ratDia: angka(pDia.pemain.rat),
-    coin, status: 'menunggu', waktu: Date.now(), induk: b.induk || null };
-  db.barter.unshift(tawaran); db.barter = db.barter.slice(0, 200);
-  if (dia.save) { if (!Array.isArray(dia.save.inbox)) dia.save.inbox = [];
-    dia.save.inbox.unshift({ id: 'barter-tawaran-' + tawaran.id, title: '\u{1F501} Tawaran Barter',
-      body: req.nama + ' menawarkan ' + tawaran.namaSaya + ' ditukar ' + tawaran.namaDia +
-        '. Buka profil pemain mana pun lalu pencet Barter untuk menjawab.',
-      label: 'Transfer', at: Date.now(), read: false }); }
-  simpan();
-  res.json({ ok: true, pesan: 'Tawaran barter terkirim ke ' + ke, tawaran });
-});
-app.get('/api/barter/daftar', cekToken, (req, res) => {
-  const semua = Array.isArray(db.barter) ? db.barter : [];
-  res.json({ ok: true,
-    masuk: semua.filter(t => t.ke === req.nama && t.status === 'menunggu'),
-    keluar: semua.filter(t => t.dari === req.nama && t.status === 'menunggu') });
-});
-app.post('/api/barter/jawab', cekToken, (req, res) => {
-  const b = req.body || {};
-  const t = (db.barter || []).find(x => x.id === b.id && x.status === 'menunggu');
-  if (!t || t.ke !== req.nama) return res.json({ ok: false, pesan: 'Tawaran tidak ditemukan' });
-  if (b.aksi === 'tolak') { t.status = 'ditolak'; simpan();
-    return res.json({ ok: true, pesan: 'Tawaran ditolak' }); }
-  if (b.aksi === 'nego') {
-    // nego = tawaran balik: peran bertukar, pemain/coin boleh diganti yang nego
-    t.status = 'dinego'; simpan();
-    req.body = { ke: t.dari, pemainSayaId: b.pemainSayaId || t.pemainDiaId,
-      pemainDiaId: b.pemainDiaId || t.pemainSayaId,
-      coin: Math.max(0, Math.floor(Number(b.coin) || 0)), induk: t.id };
-    // pakai ulang handler buat lewat pemanggilan internal sederhana
-    const saya = db.users[req.nama], dia = db.users[t.dari];
-    const pSaya = cariPemain(saya, req.body.pemainSayaId), pDia = cariPemain(dia, req.body.pemainDiaId);
-    if (!pSaya || !pDia) { t.status = 'menunggu'; simpan();
-      return res.json({ ok: false, pesan: 'Pemain nego sudah tidak ada di skuad' }); }
-    if (req.body.coin > angka((saya.save || {}).coins)) { t.status = 'menunggu'; simpan();
-      return res.json({ ok: false, pesan: 'Coin tidak cukup' }); }
-    if (!barterAdil(pSaya.pemain, pDia.pemain, req.body.coin)) { t.status = 'menunggu'; simpan();
-      return res.json({ ok: false, pesan: 'Nego terlalu timpang, tambah coin atau ganti pemain' }); }
-    const balik = { id: 'barter-' + Date.now() + '-' + Math.floor(Math.random() * 99999),
-      dari: req.nama, ke: t.dari, pemainSayaId: req.body.pemainSayaId,
-      pemainDiaId: req.body.pemainDiaId, namaSaya: pSaya.pemain.name, namaDia: pDia.pemain.name,
-      ratSaya: angka(pSaya.pemain.rat), ratDia: angka(pDia.pemain.rat),
-      coin: req.body.coin, status: 'menunggu', waktu: Date.now(), induk: t.id };
-    db.barter.unshift(balik); simpan();
-    return res.json({ ok: true, pesan: 'Nego terkirim balik ke ' + t.dari, tawaran: balik });
-  }
-  if (b.aksi !== 'terima') return res.json({ ok: false, pesan: 'Aksi tidak dikenal' });
-  const pengirim = db.users[t.dari], penerima = db.users[t.ke];
-  if (pengirim.ipTerakhir && pengirim.ipTerakhir === penerima.ipTerakhir)
-    return res.json({ ok: false, pesan: 'Barter ditolak: akun terdeteksi satu perangkat/jaringan' });
-  const pPengirim = cariPemain(pengirim, t.pemainSayaId);
-  const pPenerima = cariPemain(penerima, t.pemainDiaId);
-  if (!pPengirim || !pPenerima) { t.status = 'gagal'; simpan();
-    return res.json({ ok: false, pesan: 'Pemain sudah berpindah, barter batal' }); }
-  if (t.coin > angka((pengirim.save || {}).coins))
-    return res.json({ ok: false, pesan: 'Coin pengirim sudah tidak cukup' });
-  if (!barterAdil(pPengirim.pemain, pPenerima.pemain, t.coin))
-    return res.json({ ok: false, pesan: 'Barter terlalu timpang' });
-  const pemainA = pengirim.save[pPengirim.wadah].splice(pPengirim.indeks, 1)[0];
-  const pemainB = penerima.save[pPenerima.wadah].splice(pPenerima.indeks, 1)[0];
-  pemainA.starter = false; pemainB.starter = false;
-  penerima.save.squad.push(pemainA); pengirim.save.squad.push(pemainB);
-  pengirim.save.coins = angka(pengirim.save.coins) - t.coin;
-  penerima.save.coins = angka(penerima.save.coins) + t.coin;
-  for (const [u, teks] of [[pengirim, pemainB.name + ' masuk, ' + pemainA.name + ' pergi (barter)'],
-                           [penerima, pemainA.name + ' masuk, ' + pemainB.name + ' pergi (barter)']]) {
-    if (!Array.isArray(u.save.inbox)) u.save.inbox = [];
-    u.save.inbox.unshift({ id: 'barter-' + t.id, title: '\u{1F501} Barter Selesai',
-      body: teks, label: 'Transfer', at: Date.now(), read: false });
-  }
-  t.status = 'selesai';
-  catatPemain(t.ke, penerima.save); catatPemain(t.dari, pengirim.save);
-  simpan();
-  res.json({ ok: true, pesan: 'Barter selesai: ' + pemainA.name + ' <-> ' + pemainB.name });
-});
-
 // ===== PINTU RAHASIA PEMILIK: kunci hanya di Railway Variables =====
 app.get('/rahasia', (req,res)=>{
   res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -881,12 +742,15 @@ app.get('/rahasia', (req,res)=>{
   <label>Kata kunci<br><input id="k" type="password" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 14px"></label>
   <label>Nama akun / manager<br><input id="n" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 18px"></label>
   <button onclick="kirim('lihat')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#38bdf8;font-weight:900;margin-bottom:6px">\u{1F440} LIHAT AKUN</button>
+  <p id="hasil-lihat" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <h3>\u{1F48E} Diamond</h3>
   <input id="d" type="number" value="100" style="width:100%;padding:12px;border-radius:10px;border:0;margin:0 0 10px">
   <button onclick="kirim('diamond')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900">KIRIM DIAMOND</button>
+  <p id="hasil-diamond" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <h3>\u{1FA99} Coin / Gold</h3>
   <input id="c" type="number" value="1000000" style="width:100%;padding:12px;border-radius:10px;border:0;margin:0 0 10px">
   <button onclick="kirim('coin')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900">KIRIM COIN</button>
+  <p id="hasil-coin" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <h3>\u26BD Pemain</h3>
   <label>Nama pemain<br><input id="pn" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <label>Posisi<br><select id="pp" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px">
@@ -894,30 +758,43 @@ app.get('/rahasia', (req,res)=>{
   <label>Rating<br><input id="pr" type="number" value="80" min="1" max="99" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <label>Umur<br><input id="pa" type="number" value="21" min="15" max="40" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('tambah-pemain')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#34d399;font-weight:900;margin-bottom:10px">TAMBAH PEMAIN KE SKUAD</button>
+  <p id="hasil-tambah-pemain" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <button onclick="kirim('hapus-pemain')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900">HAPUS PEMAIN DARI KLUB</button>
+  <p id="hasil-hapus-pemain" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <h3>\u{1F338} Fame Pass / Premium</h3>
   <label>Fame Pass (musim, minus untuk cabut)<br><input id="f" type="number" value="1" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('fame')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900;margin-bottom:10px">KIRIM FAME PASS</button>
+  <p id="hasil-fame" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <label>Premium (hari, minus untuk cabut)<br><input id="ph" type="number" value="30" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('premium')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900">KIRIM PREMIUM</button>
+  <p id="hasil-premium" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <h3>\u{1F511} Akun</h3>
   <label>Kata sandi baru<br><input id="sb" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('reset-sandi')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#38bdf8;font-weight:900;margin-bottom:10px">RESET KATA SANDI</button>
+  <p id="hasil-reset-sandi" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <button onclick="kirim('ban')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900;margin-bottom:10px">BAN AKUN</button>
+  <p id="hasil-ban" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <button onclick="kirim('unban')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#34d399;font-weight:900;margin-bottom:10px">UNBAN AKUN</button>
+  <p id="hasil-unban" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <button onclick="kirim('paksa-keluar')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#94a3b8;font-weight:900;margin-bottom:10px">PAKSA KELUAR</button>
+  <p id="hasil-paksa-keluar" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <label>Ketik HAPUS untuk hapus akun permanen<br><input id="konf" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('hapus-akun')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#ef4444;color:#fff;font-weight:900">HAPUS AKUN PERMANEN</button>
+  <p id="hasil-hapus-akun" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <h3>\u{1F30D} Semua Pemain</h3>
   <p style="color:#94a3b8">Pakai angka Diamond dan Coin di atas untuk hadiah massal.</p>
   <button onclick="kirim('hadiah-massal')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900;margin-bottom:10px">HADIAH KE SEMUA AKUN</button>
+  <p id="hasil-hadiah-massal" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <label>Teks pengumuman<br><input id="teks" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('pengumuman')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#38bdf8;font-weight:900;margin-bottom:10px">KIRIM PENGUMUMAN</button>
+  <p id="hasil-pengumuman" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <label>Ketik RESET untuk semua balik Musim 1 Pekan 1<br><input id="konf2" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
   <button onclick="kirim('reset-musim')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900;margin-bottom:10px">RESET MUSIM SEMUA</button>
+  <p id="hasil-reset-musim" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <button onclick="kirim('cek-kembar')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900;margin-bottom:10px">\u{1F575} CEK AKUN KEMBAR + PINDAH PEMAIN</button>
+  <p id="hasil-cek-kembar" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <button onclick="backup()" style="width:100%;padding:14px;border:0;border-radius:999px;background:#34d399;font-weight:900">UNDUH BACKUP DATA</button>
-  <p id="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6"></p>
+  <p id="hasil-backup" class="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6;margin:8px 0 4px"></p>
   <script>
   async function kirim(jenis){
     const v=id=>document.getElementById(id).value;
@@ -925,17 +802,25 @@ app.get('/rahasia', (req,res)=>{
       body:JSON.stringify({kunci:v('k'),nama:v('n'),jenis:jenis,diamond:Number(v('d')),coin:Number(v('c')),
         pemain:v('pn'),pos:v('pp'),rat:Number(v('pr')),age:Number(v('pa')),fame:Number(v('f')),premiumHari:Number(v('ph')),sandiBaru:v('sb'),teks:v('teks'),konfirmasi:v('konf'),konfirmasi2:v('konf2')})});
     const j=await r.json();
-    document.getElementById('hasil').textContent=j.pesan;
+    tampil(jenis,j);
+  }
+  function tampil(jenis,j){
+    document.querySelectorAll('.hasil').forEach(el=>el.textContent='');
+    const el=document.getElementById('hasil-'+jenis);
+    if(!el)return;
+    el.textContent=(j.ok?'\u2705 ':'\u274C ')+j.pesan;
+    el.style.color=j.ok?'#34d399':'#fb7185';
+    el.scrollIntoView({behavior:'smooth',block:'center'});
   }
   async function backup(){
     const r=await fetch('/api/rahasia',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({kunci:document.getElementById('k').value,jenis:'backup'})});
     const j=await r.json();
-    if(!j.ok){document.getElementById('hasil').textContent=j.pesan;return;}
+    if(!j.ok){tampil('backup',j);return;}
     const a=document.createElement('a');
     a.href=URL.createObjectURL(new Blob([j.data],{type:'application/json'}));
     a.download='backup-famworld.json';a.click();
-    document.getElementById('hasil').textContent='Backup terunduh';
+    tampil('backup',{ok:true,pesan:'Backup terunduh'});
   }
   </script></body>`);
 });
