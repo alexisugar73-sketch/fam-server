@@ -279,6 +279,26 @@ function validasiSave(lama, baru, u) {
   if (adaLama && lama.sponsor && sv.sponsor !== lama.sponsor && angka(sv.season,1) === angka(lama.season,1)) {
     sv.sponsor = lama.sponsor;
   }
+
+  // Gaji staff: dihitung SERVER saat musim berganti, dari staff musim lama.
+  // Game cuma menampilkan totalnya, potongannya di sini biar tidak bisa diakali edit save.
+  if (adaLama && u) {
+    const musimLama = angka(lama.season, 1), musimBaru = angka(sv.season, musimLama);
+    if (musimBaru > musimLama && u.gajiStaffMusim !== musimBaru) {
+      const GAJI = [5000, 20000, 60000, 250000, 500000];
+      let total = 0;
+      for (const R of ['academy','fitness','psikolog','medical']) {
+        if (lama.staff && lama.staff[R]) total += GAJI[Math.min(4, Math.max(0, angka(lama.staffLevel && lama.staffLevel[R], 2)))];
+        if (lama.staff2 && lama.staff2[R]) total += GAJI[Math.min(4, Math.max(0, angka(lama.staff2[R].level, 2)))];
+      }
+      total *= Math.min(4, musimBaru - musimLama);
+      if (total > 0) {
+        sv.coins = Math.max(0, angka(sv.coins, 0) - total);
+        if (sv.fin && typeof sv.fin === 'object') sv.fin.wages = angka(sv.fin.wages, 0) + total;
+      }
+      u.gajiStaffMusim = musimBaru;
+    }
+  }
   if (sv.sponsor !== null && sv.sponsor !== undefined && typeof sv.sponsor !== 'string') sv.sponsor = null;
   return sv;
 }
@@ -546,6 +566,14 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
   const b = req.body || {};
   if (!b.clubName || b.country === undefined || b.country === null || b.country === '') return res.status(400).json({ error: 'Profil klub belum lengkap' });
   const uSink = db.users[req.nama];
+  const svSink = (uSink && uSink.save && uSink.save.clubName) ? uSink.save : null;
+  if (svSink) { b.clubName = svSink.clubName; b.manager = svSink.manager || b.manager; b.short = svSink.short || b.short;
+    b.country = (db.liga.clubs[req.nama] || {}).country ?? svSink.country ?? b.country;
+    b.c1 = svSink.c1 || b.c1; b.c2 = svSink.c2 || b.c2; b.formation = svSink.formation || b.formation;
+    b.pattern = svSink.pattern || b.pattern; b.tactics = svSink.tactics || b.tactics;
+    b.squad = Array.isArray(svSink.squad) ? svSink.squad : b.squad;
+    const terbaik = (b.squad || []).map(p => angka(p && p.rat)).sort((x, y) => y - x).slice(0, 11);
+    b.rating = terbaik.length ? Math.round(terbaik.reduce((t, x) => t + x, 0) / terbaik.length) : angka(b.rating); }
   const div = (uSink && uSink.divServer !== undefined && uSink.divServer !== null) ? uSink.divServer : (Number(b.div) || 0);
   const group = grupUntuk(b.country, div, req.nama);
   const lama = db.liga.clubs[req.nama];
@@ -658,12 +686,21 @@ function cariPemainAkun(namaAkun, id) {
   const u = db.users[namaAkun]; if (!u || !u.save || !Array.isArray(u.save.squad)) return null;
   return u.save.squad.find(p => p && String(p.id) === String(id)) || null;
 }
+
+function nilaiPemain(p) { return Math.max(1000, Math.floor(Number(p.val || p.value) || 10000 * Math.pow(1.18, (Number(p.rat) || 50) - 50))); }
+function barterAdil(pDari, pKe, coin) {
+  if (!Number.isFinite(coin) || coin < 0) return 'Coin tambahan tidak boleh minus.';
+  const total = nilaiPemain(pDari) + coin, target = nilaiPemain(pKe), persen = total / target * 100;
+  if (persen < 70) return 'Tawaran terlalu murah (' + Math.round(persen) + '%). Minimal 70% dari nilai pemain incaran.';
+  if (persen > 160) return 'Tawaran terlalu mahal (' + Math.round(persen) + '%). Maksimal 160% dari nilai pemain incaran.';
+  return '';
+}
 app.get('/api/barter/cari-pemain', cekToken, (req, res) => {
   const nama = String((req.query || {}).nama || '').trim().toLowerCase();
   for (const [akunNama, u] of Object.entries(db.users)) {
     if (akunNama === req.nama || !u.save || !Array.isArray(u.save.squad)) continue;
     const p = u.save.squad.find(x => x && String(x.name || '').trim().toLowerCase() === nama);
-    if (p) return res.json({ ok: true, akun: akunNama, manager: u.save.manager || akunNama, klub: u.save.clubName || '', pemain: { id: p.id, name: p.name, rat: p.rat, pos: p.pos } });
+    if (p) return res.json({ ok: true, akun: akunNama, manager: u.save.manager || akunNama, klub: u.save.clubName || '', pemain: { id: p.id, name: p.name, rat: p.rat, pos: p.pos, val: p.val || p.value || 0 } });
   }
   res.json({ ok: false });
 });
@@ -679,9 +716,21 @@ app.post('/api/barter/buat', cekToken, (req, res) => {
   const b = req.body || {};
   if (!db.users[b.ke] || b.ke === req.nama) return res.json({ ok: false, pesan: 'Manager tujuan tidak ditemukan.' });
   const saya = cariPemainAkun(req.nama, b.pemainSayaId), dia = cariPemainAkun(b.ke, b.pemainDiaId);
+  if ((db.lelang || []).some(l => l.status === 'jalan' && ((l.dari === req.nama && String(l.pemainId) === String(b.pemainSayaId)) || (l.dari === b.ke && String(l.pemainId) === String(b.pemainDiaId)))))
+    return res.json({ ok: false, pesan: 'Salah satu pemain sedang dilelang, barter tidak bisa.' });
+  db.barter.forEach(t => { if (t.status === 'menunggu' && Date.now() - (t.waktu || 0) > 3 * 86400000) t.status = 'kedaluwarsa'; });
+  if (db.barter.some(t => t.status === 'menunggu' && t.dari === req.nama && t.ke === b.ke && String(t.pemainSayaId) === String(b.pemainSayaId) && String(t.pemainDiaId) === String(b.pemainDiaId)))
+    return res.json({ ok: false, pesan: 'Tawaran yang sama sudah terkirim, tunggu dijawab.' });
+  if (db.barter.filter(t => t.status === 'menunggu' && t.dari === req.nama).length >= 10)
+    return res.json({ ok: false, pesan: 'Tawaran barter menunggumu sudah 10, tunggu dijawab dulu.' });
   if (!saya || !dia) return res.json({ ok: false, pesan: 'Pemainnya sudah tidak ada di skuad.' });
+  const coinBuat = Math.floor(Number(b.coin) || 0);
+  const tidakAdil = barterAdil(saya, dia, coinBuat);
+  if (tidakAdil) return res.json({ ok: false, pesan: tidakAdil });
+  akun(db.users[req.nama]);
+  if ((db.users[req.nama].sah.coins || 0) < coinBuat) return res.json({ ok: false, pesan: 'Coin kamu tidak cukup.' });
   db.barter.push({ id: 'b' + Date.now() + Math.floor(Math.random() * 999), dari: req.nama, ke: b.ke,
-    pemainSayaId: b.pemainSayaId, pemainDiaId: b.pemainDiaId, coin: Math.floor(Number(b.coin) || 0), status: 'menunggu', waktu: Date.now() });
+    pemainSayaId: b.pemainSayaId, pemainDiaId: b.pemainDiaId, coin: coinBuat, status: 'menunggu', waktu: Date.now() });
   simpan(); res.json({ ok: true, pesan: 'Tawaran barter terkirim, tunggu dijawab.' });
 });
 app.post('/api/barter/jawab', cekToken, (req, res) => {
@@ -690,7 +739,12 @@ app.post('/api/barter/jawab', cekToken, (req, res) => {
   if (!t) return res.json({ ok: false, pesan: 'Tawaran sudah tidak ada.' });
   if (b.aksi === 'tolak') { t.status = 'ditolak'; simpan(); return res.json({ ok: true, pesan: 'Tawaran ditolak.' }); }
   if (b.aksi === 'nego') {
-    t.coin = Math.abs(Math.floor(Number(b.coin) || 0));
+    const coinNego = Math.abs(Math.floor(Number(b.coin) || 0));
+    const pAwalDari = cariPemainAkun(t.dari, t.pemainSayaId), pAwalKe = cariPemainAkun(t.ke, t.pemainDiaId);
+    if (!pAwalDari || !pAwalKe) return res.json({ ok: false, pesan: 'Pemainnya sudah pindah, barter batal.' });
+    const tidakAdilNego = barterAdil(pAwalKe, pAwalDari, coinNego);
+    if (tidakAdilNego) return res.json({ ok: false, pesan: tidakAdilNego });
+    t.coin = coinNego;
     const dari = t.dari; t.dari = t.ke; t.ke = dari;
     const ps = t.pemainSayaId; t.pemainSayaId = t.pemainDiaId; t.pemainDiaId = ps;
     simpan(); return res.json({ ok: true, pesan: 'Nego balik terkirim.' });
@@ -699,6 +753,8 @@ app.post('/api/barter/jawab', cekToken, (req, res) => {
   const uDari = db.users[t.dari], uKe = db.users[t.ke];
   const pDari = cariPemainAkun(t.dari, t.pemainSayaId), pKe = cariPemainAkun(t.ke, t.pemainDiaId);
   if (!pDari || !pKe) { t.status = 'batal'; simpan(); return res.json({ ok: false, pesan: 'Pemainnya sudah pindah, barter batal.' }); }
+  const tidakAdilTerima = barterAdil(pDari, pKe, t.coin);
+  if (tidakAdilTerima) { t.status = 'batal'; simpan(); return res.json({ ok: false, pesan: tidakAdilTerima + ' Barter dibatalkan.' }); }
   akun(uDari); akun(uKe);
   if (t.coin > 0 && (uDari.sah.coins || 0) < t.coin) return res.json({ ok: false, pesan: 'Coin pengirim tidak cukup.' });
   if (t.coin < 0 && (uKe.sah.coins || 0) < -t.coin) return res.json({ ok: false, pesan: 'Coin kamu tidak cukup.' });
@@ -718,6 +774,10 @@ app.post('/api/chat-global', cekToken, (req, res) => {
   const teks = String((req.body || {}).teks || '').trim().slice(0, 300);
   if (!teks) return res.json({ ok: false });
   const u = db.users[req.nama];
+  if (Date.now() - (u.chatTerakhir || 0) < 2000) return res.json({ ok: false, pesan: 'Pelan-pelan, tunggu 2 detik.' });
+  const pesanTerakhirSaya = [...db.chatGlobal].reverse().find(m => m.akun === req.nama);
+  if (pesanTerakhirSaya && pesanTerakhirSaya.teks === teks && Date.now() - pesanTerakhirSaya.ts < 60000) return res.json({ ok: false, pesan: 'Pesan yang sama baru saja terkirim.' });
+  u.chatTerakhir = Date.now();
   db.chatGlobal.push({ akun: req.nama, manager: (u.save || {}).manager || req.nama, klub: (u.save || {}).clubName || '', teks, ts: Date.now() });
   db.chatGlobal = db.chatGlobal.slice(-200); simpan();
   res.json({ ok: true });
@@ -807,12 +867,17 @@ app.post('/api/lelang/buat', cekToken, (req, res) => {
   const b = req.body || {};
   const p = cariPemainAkun(req.nama, b.pemainId);
   if (!p) return res.json({ ok: false, pesan: 'Pemainnya tidak ada di skuadmu.' });
+  if ((db.barter || []).some(t => t.status === 'menunggu' && ((t.dari === req.nama && String(t.pemainSayaId) === String(b.pemainId)) || (t.ke === req.nama && String(t.pemainDiaId) === String(b.pemainId)))))
+    return res.json({ ok: false, pesan: 'Pemain ini sedang dalam tawaran barter.' });
   if (db.lelang.some(l => l.status === 'jalan' && l.dari === req.nama && String(l.pemainId) === String(b.pemainId)))
     return res.json({ ok: false, pesan: 'Pemain ini sudah dilelang.' });
-  const harga = Math.max(1000, Math.floor(Number(b.harga) || 0));
+  const harga = Math.floor(Number(b.harga) || 0);
+  const nilaiLelang = nilaiPemain(p);
+  if (harga < Math.ceil(nilaiLelang * 0.7)) return res.json({ ok: false, pesan: 'Harga awal terlalu murah. Minimal ' + Math.ceil(nilaiLelang * 0.7).toLocaleString('id-ID') + ' Coin (70% nilai pemain).' });
+  if (harga > Math.floor(nilaiLelang * 1.6)) return res.json({ ok: false, pesan: 'Harga awal terlalu mahal. Maksimal ' + Math.floor(nilaiLelang * 1.6).toLocaleString('id-ID') + ' Coin (160% nilai pemain).' });
   const jam = Math.min(24, Math.max(0.01, Number(b.durasiJam) || 24));
   db.lelang.push({ id: 'l' + Date.now() + Math.floor(Math.random() * 999), dari: req.nama, pemainId: b.pemainId,
-    snapshot: { id: p.id, name: p.name, rat: p.rat, pos: p.pos, age: p.age },
+    snapshot: { id: p.id, name: p.name, rat: p.rat, pos: p.pos, age: p.age, val: nilaiPemain(p) },
     tawaran: harga, penawar: null, berakhir: Date.now() + jam * 3600000, status: 'jalan' });
   simpan(); res.json({ ok: true, pesan: p.name + ' masuk lelang pemain asli.' });
 });
@@ -826,7 +891,8 @@ app.post('/api/lelang/tawar', cekToken, (req, res) => {
   const minimal = l.penawar ? Math.floor(l.tawaran * 1.05) : l.tawaran;
   if (jumlah < minimal) return res.json({ ok: false, pesan: 'Tawaran minimal ' + minimal.toLocaleString('id-ID') + ' Coin.' });
   const u = db.users[req.nama]; akun(u);
-  if ((u.sah.coins || 0) < jumlah) return res.json({ ok: false, pesan: 'Coin kamu tidak cukup.' });
+  const terkunci = db.lelang.filter(x => x.status === 'jalan' && x.penawar === req.nama && x.id !== l.id).reduce((t, x) => t + x.tawaran, 0);
+  if ((u.sah.coins || 0) - terkunci < jumlah) return res.json({ ok: false, pesan: 'Coin bebasmu tidak cukup, sebagian terkunci di lelang lain yang sedang kamu pimpin.' });
   l.tawaran = jumlah; l.penawar = req.nama;
   if (l.berakhir - Date.now() < 5 * 60000) l.berakhir = Date.now() + 5 * 60000;
   simpan(); res.json({ ok: true, pesan: 'Tawaranmu paling tinggi sekarang.' });
@@ -875,11 +941,11 @@ app.post('/api/ekonomi/sinkron', cekToken, (req, res) => {
     if (typeof g === 'string' && g && !e.gelar.includes(g)) e.gelar.push(g.slice(0, 80));
   for (const k of ['claimed','daily','weekly'])
     if (b.max && b.max[k] && typeof b.max[k] === 'object')
-      for (const [id, v] of Object.entries(b.max[k]).slice(0, 300)) e[k][String(id).slice(0, 60)] = v;
-  if (typeof b.sponsor === 'string' || b.sponsor === null) e.sponsor = b.sponsor;
+      for (const [id, v] of Object.entries(b.max[k]).slice(0, 300)) { const kk = String(id).slice(0, 60); if (e[k][kk] === undefined) e[k][kk] = v; }
+  if ((typeof b.sponsor === 'string' || b.sponsor === null) && b.sponsor === ((u.save || {}).sponsor ?? null)) e.sponsor = b.sponsor;
   if (b.facilities && typeof b.facilities === 'object')
     for (const k of ['stadium','training','academy','medical'])
-      e.facilities[k] = Math.max(1, Math.min(10, Math.floor(Number(b.facilities[k]) || e.facilities[k] || 1)));
+      e.facilities[k] = Math.max(1, Math.min(10, (e.facilities[k] || 1) + 1, Math.floor(Number(b.facilities[k]) || e.facilities[k] || 1), Math.floor(Number(((u.save || {}).facilities || {})[k]) || 1)));
   // samakan ke save server juga
   if (u.save) {
     if (!u.save.max) u.save.max = {};
@@ -956,7 +1022,7 @@ app.post('/api/teman/tambah', cekToken, (req,res)=>{
 app.post('/api/teman/jawab', cekToken, (req,res)=>{
   const dari=String((req.body||{}).nama||""); const terima=!!(req.body||{}).terima;
   const u=db.users[req.nama]; temanInit(u);
-  const t=adaUser(dari)?db.users[dari]:null; if(t)temanInit(t);
+  if(!u.mintaMasuk.includes(dari)) return res.json({ok:false,pesan:"Tidak ada permintaan dari manager itu"}); const t=adaUser(dari)?db.users[dari]:null; if(t)temanInit(t);
   u.mintaMasuk=u.mintaMasuk.filter(n=>n!==dari);
   if(t)t.mintaKeluar=t.mintaKeluar.filter(n=>n!==req.nama);
   if(terima&&t){ if(!u.teman.includes(dari))u.teman.push(dari); if(!t.teman.includes(req.nama))t.teman.push(req.nama); }
@@ -1013,7 +1079,7 @@ app.post('/api/asosiasi/gabung', cekToken, (req,res)=>{
 app.post('/api/asosiasi/chat', cekToken, (req,res)=>{
   const u=db.users[req.nama]; const a=u.asosiasi&&db.asosiasi[u.asosiasi];
   if(!a) return res.json({ok:false});
-  const teks=String((req.body||{}).teks||"").slice(0,200); if(!teks) return res.json({ok:false});
+  const teks=String((req.body||{}).teks||"").trim().slice(0,200); if(!teks) return res.json({ok:false}); if(Date.now()-(u.chatAsoTerakhir||0)<2000) return res.json({ok:false,pesan:"Pelan-pelan, tunggu 2 detik."}); u.chatAsoTerakhir=Date.now();
   a.chat=a.chat||[]; a.chat.push({dari:(u.save||{}).manager||req.nama,teks}); a.chat=a.chat.slice(-100);
   simpan(); res.json({ok:true});
 });
@@ -1047,6 +1113,51 @@ app.post('/api/asosiasi/perluas', cekToken, (req,res)=>{
 //        musim/pekan resmi dikunci server.
 // Batal/dihapus: spin gacha, pity GOAT.
 // Diamond hasil curang yang terlanjur masuk: kurangi lewat /rahasia isi angka minus, misal -500.
+
+
+// ===== PILIHAN AWAL: 3 pemain, pilih 1, sekali seumur akun =====
+const PILIHAN_AWAL = [
+  { kunci:'muda', label:'Anak Muda', pos:'FW', posDetail:'ST', rat:58, age:20, pot:84, val:450000 },
+  { kunci:'matang', label:'Sudah Matang', pos:'MF', posDetail:'CDM', rat:65, age:26, pot:72, val:1300000 },
+  { kunci:'senior', label:'Senior Berharga', pos:'DF', posDetail:'CB', rat:71, age:31, pot:71, val:2600000 }
+];
+const NAMA_AWAL = ['Raka','Dimas','Fajar','Bagas','Ilham','Yoga','Rizki','Ardi','Galih','Bima','Eko','Dedi','Hendra','Fikri','Aldi','Rian'];
+const NAMA_BELAKANG_AWAL = ['Pratama','Saputra','Nugroho','Hidayat','Ramadhan','Firmansyah','Setiawan','Wijaya','Kurniawan','Permana','Anggara','Mahendra'];
+function calonPilihanAwal(u, namaAkun) {
+  if (!Array.isArray(u.pilihanAwalCalon) || u.pilihanAwalCalon.length !== 3) {
+    let h = 0; for (const c of String(namaAkun)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    u.pilihanAwalCalon = PILIHAN_AWAL.map((p, i) => ({ ...p,
+      name: NAMA_AWAL[(h + i * 5) % NAMA_AWAL.length] + ' ' + NAMA_BELAKANG_AWAL[(h + i * 7) % NAMA_BELAKANG_AWAL.length] }));
+    simpan();
+  }
+  return u.pilihanAwalCalon;
+}
+app.get('/api/pilihan-awal', cekToken, (req, res) => {
+  const u = db.users[req.nama];
+  res.json({ sudah: !!u.pilihanAwal, pilihan: u.pilihanAwal ? [] : calonPilihanAwal(u, req.nama) });
+});
+app.post('/api/pilihan-awal', cekToken, (req, res) => {
+  const u = db.users[req.nama];
+  if (u.pilihanAwal) return res.json({ ok: false, sudah: true, pesan: 'Pilihan awal sudah diambil.' });
+  if (!u.save || !Array.isArray(u.save.squad) || !u.save.squad.length)
+    return res.json({ ok: false, pesan: 'Klub belum jadi, buat klub dulu.' });
+  const calon = calonPilihanAwal(u, req.nama);
+  const pilih = calon.find(p => p.kunci === (req.body || {}).kunci);
+  if (!pilih) return res.json({ ok: false, pesan: 'Pilihan tidak dikenal.' });
+  const contoh = u.save.squad[0];
+  const pemain = { ...JSON.parse(JSON.stringify(contoh)),
+    id: 'pilihan-awal-' + req.nama, name: pilih.name, pos: pilih.pos, posDetail: pilih.posDetail,
+    posAlt: [], slotPos: null, benchRank: null, age: pilih.age, rat: pilih.rat, pot: pilih.pot,
+    val: pilih.val, wage: Math.round(pilih.val * 0.008), stam: 92, morale: 75, inj: 0, injUntil: 0,
+    starter: false, xp: 0, apps: 0, susp: 0, yellows: 0, contract: 3, loan: false, loanOut: false,
+    listed: false, wait: 0, clubApps: 0, joinedSeason: u.save.season || 1, joinedWeek: u.save.week || 1,
+    stats: { apps:0, goals:0, assists:0, ratingSum:0, ratingCount:0, yellows:0, reds:0 } };
+  u.save.squad.push(pemain);
+  u.pilihanAwal = pilih.kunci;
+  if (u.validasi && u.validasi.pemain) u.validasi.pemain[pemain.id] = { rat: pilih.rat, pot: pilih.pot, sejak: Date.now(), ratDasar: pilih.rat };
+  simpan();
+  res.json({ ok: true, pesan: pilih.name + ' bergabung ke klubmu.' });
+});
 
 // ===== PINTU RAHASIA PEMILIK: kunci hanya di Railway Variables =====
 app.get('/rahasia', (req,res)=>{
