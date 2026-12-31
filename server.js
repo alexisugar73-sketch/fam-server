@@ -10,23 +10,132 @@ app.use(express.json({ limit: '5mb' }));
 app.use((req,res,next)=>{res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next();});
 app.use(express.static('public')); // taruh file game HTML di folder public, nama index.html
 
+// DATA_DIR: arahkan ke Volume Railway supaya data tidak hilang saat deploy ulang
 const path = require('path');
 const DATA_DIR = process.env.DATA_DIR || '.';
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
 const DB = path.join(DATA_DIR, 'data.json');
 let db = { users: {} };
-try { db = JSON.parse(fs.readFileSync(DB, 'utf8')); } catch (e) {}
+// File rusak = server berhenti, jangan diam-diam mulai dari kosong
+if (fs.existsSync(DB)) db = JSON.parse(fs.readFileSync(DB, 'utf8'));
 if (!db.users) db.users = {};
 if (!db.orders) db.orders = {};
-const simpan = () => fs.writeFileSync(DB, JSON.stringify(db));
-const hash = s => crypto.createHash('sha256').update(s).digest('hex');
+const simpan = () => { fs.writeFileSync(DB + '.tmp', JSON.stringify(db)); fs.renameSync(DB + '.tmp', DB); };
 const tokenBaru = () => crypto.randomBytes(24).toString('hex');
 
+// ===== SANDI (scrypt + garam). Hash lama SHA-256 otomatis diperbarui saat login =====
+const hash = (s, garam = crypto.randomBytes(16).toString('hex')) => 's1$' + garam + '$' + crypto.scryptSync(String(s), garam, 32).toString('hex');
+const sama = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+function cocokSandi(sandi, tersimpan) {
+  if (String(tersimpan).startsWith('s1$')) return sama(hash(sandi, tersimpan.split('$')[1]), tersimpan);
+  return sama(crypto.createHash('sha256').update(String(sandi)).digest('hex'), tersimpan);
+}
+const adaUser = n => Object.prototype.hasOwnProperty.call(db.users, n);
+
+// ===== BATAS PERCOBAAN (anti tebak sandi) =====
+app.set('trust proxy', 1);
+const percobaan = new Map();
+const batasi = (maks) => (req, res, next) => {
+  const k = req.path + '|' + req.ip, now = Date.now();
+  let c = percobaan.get(k);
+  if (!c || now > c.sampai) percobaan.set(k, c = { n: 0, sampai: now + 15 * 60 * 1000 });
+  if (++c.n > maks) return res.status(429).json({ error: 'Terlalu banyak percobaan, tunggu 15 menit', pesan: 'Terlalu banyak percobaan, tunggu 15 menit' });
+  next();
+};
+
+// ===== SALDO SAH: angka dari HP tidak dipercaya mentah-mentah =====
+const MODE_TESTER = process.env.MODE_TESTER === '1';           // 1 = Fame Pass/Premium dari HP masih diterima
+const JATAH_HADIAH = Number(process.env.JATAH_HADIAH) || 600;  // maks diamond hadiah dari dalam game per hari
+const EXP_PER_HARI = Number(process.env.EXP_PER_HARI) || 1800; // maks tambahan exp manager per hari
+const AWAL_GEMS = 50;
+const angka = v => Math.max(0, Math.floor(Number(v) || 0));
+const hariWib = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta'}).format(new Date());
+function akun(u) {
+  if (!u.sah) {
+    const sv = u.save || {}; // akun lama: nilai yang ada sekarang dipakai sebagai titik awal
+    u.sah = { gems: u.save ? angka(sv.gems ?? AWAL_GEMS) : AWAL_GEMS, elite: angka(sv.elite), premium: angka(sv.premiumUntil) };
+    u.kredit = []; u.kreditNo = 0; u.kreditDilihat = 0;
+  }
+  return u;
+}
+// Catat pemberian dari server, supaya tidak tertimpa autosave HP yang belum tahu
+function kredit(u, gems, elite = 0, premiumHari = 0) {
+  akun(u);
+  u.sah.gems += gems; u.sah.elite += elite;
+  if (premiumHari) u.sah.premium = Math.max(Date.now(), u.sah.premium) + premiumHari * 86400000;
+  u.kredit.push({ no: ++u.kreditNo, gems, elite }); u.kredit = u.kredit.slice(-100);
+  if (u.save) tempel(u, u.save);
+}
+function tempel(u, sv) { sv.gems = u.sah.gems; sv.elite = u.sah.elite; sv.premiumUntil = u.sah.premium; sv.kreditKe = u.kreditNo; }
+
+// Penyesuaian pemilik dari /rahasia (coin/pemain): antre, diterapkan sekali,
+// tidak tertimpa autosave HP yang belum tahu.
+function terapkanSesuai(u, sv) {
+  if (!Array.isArray(u.sesuai)) u.sesuai = [];
+  const sudah = angka(sv.sesuaiKe);
+  for (const a of u.sesuai.filter(x => x.no > sudah)) {
+    if (a.coin) sv.coins = Math.max(0, angka(sv.coins) + a.coin);
+    if (a.musim) { sv.season = 1; sv.week = 1; }
+    if (a.hapus) for (const w of ['squad','academy','legends'])
+      if (Array.isArray(sv[w])) sv[w] = sv[w].filter(p => !p || String(p.name||'').trim().toLowerCase() !== a.hapus);
+    if (a.tambah && Array.isArray(sv.squad) && !sv.squad.some(p => p && p.id === a.tambah.id))
+      sv.squad.push(a.tambah);
+  }
+  sv.sesuaiKe = Math.max(sudah, u.sesuaiNo || 0);
+  return sv;
+}
+function masukPengumuman(sv) {
+  if (!db.pengumuman || !sv || typeof sv !== 'object') return;
+  if (!Array.isArray(sv.inbox)) sv.inbox = [];
+  const id = 'pengumuman-' + db.pengumuman.waktu;
+  if (!sv.inbox.some(m => m && m.id === id))
+    sv.inbox.unshift({ id, title: '\u{1F4E2} Pengumuman', body: db.pengumuman.teks,
+      label: 'Dari pemilik game', at: db.pengumuman.waktu, read: false });
+}
+// ===== Akun kembar: catat IP terakhir + perpindahan pemain antar akun =====
+function catatPemain(namaAkun, sv) {
+  if (!db.pemilikPemain) db.pemilikPemain = {};
+  if (!Array.isArray(db.pindahPemain)) db.pindahPemain = [];
+  for (const w of ['squad','academy','legends'])
+    for (const p of (Array.isArray(sv[w]) ? sv[w] : [])) {
+      if (!p || !p.id) continue;
+      const lama = db.pemilikPemain[p.id];
+      if (lama && lama !== namaAkun) {
+        const ipSama = !!(db.users[lama] && db.users[namaAkun] &&
+          db.users[lama].ipTerakhir && db.users[lama].ipTerakhir === db.users[namaAkun].ipTerakhir);
+        db.pindahPemain.unshift({ pemain: p.name || p.id, rat: angka(p.rat),
+          dari: lama, ke: namaAkun, waktu: Date.now(), ipSama });
+        db.pindahPemain = db.pindahPemain.slice(0, 100);
+      }
+      db.pemilikPemain[p.id] = namaAkun;
+    }
+}
+function terimaSave(u, sv) {
+  akun(u);
+  const dilihat = Math.min(u.kreditNo, Math.max(u.kreditDilihat, angka(sv.kreditKe)));
+  const tunda = u.kredit.filter(k => k.no > dilihat);
+  const tg = tunda.reduce((a, k) => a + k.gems, 0), te = tunda.reduce((a, k) => a + k.elite, 0);
+  if (u.jatahHari !== hariWib()) { u.jatahHari = hariWib(); u.jatahPakai = 0; }
+  const dasar = u.sah.gems - tg;
+  const kirim = angka(sv.gems ?? dasar);
+  const naik = Math.min(Math.max(0, kirim - dasar), JATAH_HADIAH - u.jatahPakai);
+  u.jatahPakai += naik;
+  u.sah.gems = Math.max(0, Math.min(kirim, dasar + naik) + tg);
+  const elite = angka(sv.elite);
+  u.sah.elite = MODE_TESTER ? elite + te : Math.max(0, Math.min(elite, u.sah.elite - te) + te);
+  if (MODE_TESTER) u.sah.premium = Math.max(u.sah.premium, angka(sv.premiumUntil));
+  u.kreditDilihat = dilihat;
+  // kreditKe tetap angka milik HP sampai HP mengambil save terbaru
+  terapkanSesuai(u, sv); masukPengumuman(sv);
+  u.save = { ...sv, gems: u.sah.gems, elite: u.sah.elite, premiumUntil: u.sah.premium, kreditKe: dilihat };
+}
+
 // Daftar akun
-app.post('/api/daftar', (req, res) => {
+app.post('/api/daftar', batasi(10), (req, res) => {
   const { nama, sandi } = req.body || {};
   if (!nama || !sandi) return res.status(400).json({ error: 'Nama dan kata sandi wajib diisi' });
-  if (db.users[nama]) return res.status(400).json({ error: 'Nama sudah dipakai' });
+  if (typeof nama !== 'string' || nama.length > 40 || nama in {} || /[<>]/.test(nama)) return res.status(400).json({ error: 'Nama tidak boleh dipakai' });
+  if (adaUser(nama)) return res.status(400).json({ error: 'Nama sudah dipakai' });
   const token = tokenBaru();
   db.users[nama] = { sandi: hash(sandi), token, save: null };
   simpan();
@@ -34,11 +143,13 @@ app.post('/api/daftar', (req, res) => {
 });
 
 // Masuk
-app.post('/api/masuk', (req, res) => {
+app.post('/api/masuk', batasi(20), (req, res) => {
   const { nama, sandi } = req.body || {};
-  const u = db.users[nama];
-  if (!u || u.sandi !== hash(sandi || '')) return res.status(401).json({ error: 'Nama atau kata sandi salah' });
-  u.token = tokenBaru();
+  const u = adaUser(nama) ? db.users[nama] : null;
+  if (!u || !cocokSandi(sandi || '', u.sandi)) return res.status(401).json({ error: 'Nama atau kata sandi salah' });
+  if (u.ban) return res.status(403).json({ error: 'Akun diblokir pemilik' });
+  if (!u.sandi.startsWith('s1$')) u.sandi = hash(sandi);
+  u.token = tokenBaru(); u.ipTerakhir = req.ip || '';
   simpan();
   res.json({ token: u.token });
 });
@@ -47,65 +158,121 @@ function cekToken(req, res, next) {
   const token = req.headers.authorization;
   const nama = Object.keys(db.users).find(n => db.users[n].token === token);
   if (!nama) return res.status(401).json({ error: 'Belum masuk' });
+  if (db.users[nama].ban) return res.status(403).json({ error: 'Akun diblokir pemilik' });
   req.nama = nama;
   next();
 }
 
 // Ambil save dari server
 app.get('/api/save', cekToken, (req, res) => {
-  res.json({ save: db.users[req.nama].save });
+  const u = akun(db.users[req.nama]);
+  if (u.save) { tempel(u, u.save); if (db.pengumuman) u.save.pengumumanPemilik = db.pengumuman; }
+  res.json({ save: u.save });
 });
 
 // Simpan save ke server + VALIDASI: save dari HP tidak dipercaya mentah-mentah.
 // Nilai yang hanya boleh bertambah dari server (Fame Pass, Premium, item premium)
 // dikunci ke nilai lama di server. Diamond/coin boleh naik tapi dibatasi wajar
 // per simpan, supaya edit save tidak bisa jadi jutaan sekaligus.
-function validasiSave(lama, baru) {
+function validasiSave(lama, baru, u) {
   if (!baru || typeof baru !== 'object' || Array.isArray(baru)) return null;
   const sv = baru;
   const adaLama = lama && typeof lama === 'object' && lama.clubName;
   const angka = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
-  // Diamond (gems): awal 50, naik maks 6.000 per simpan (spin 10x paling besar segitu)
-  const gemsLama = adaLama ? angka(lama.gems, 0) : 50;
-  sv.gems = Math.max(0, Math.min(Math.floor(angka(sv.gems, gemsLama)), gemsLama + 6000));
   // Coin: awal 1,2 jt, naik maks 20 jt per simpan (hadiah musim/Fame Pass di bawah itu)
   const coinsLama = adaLama ? angka(lama.coins, 0) : 1200000;
-  sv.coins = Math.max(0, Math.min(Math.floor(angka(sv.coins, coinsLama)), coinsLama + 20000000));
-  // Fame Pass & Premium hanya bertambah dari pembayaran lunas di server
-  sv.elite = Math.max(0, Math.min(Math.floor(angka(sv.elite, 0)), adaLama ? angka(lama.elite, 0) : 0));
-  sv.premiumUntil = Math.min(angka(sv.premiumUntil, 0), adaLama ? angka(lama.premiumUntil, 0) : 0);
+  if (u) {
+    if (!u.validasi) u.validasi = { waktu: Date.now(), pemain: {} };
+    const hariIni = typeof hariWib === 'function' ? hariWib() : new Date().toISOString().slice(0,10);
+    if (u.validasi.coinHari !== hariIni) { u.validasi.coinHari = hariIni; u.validasi.coinAwal = coinsLama; }
+    const plafonCoin = Math.max(coinsLama, (u.validasi.coinAwal ?? coinsLama) + 25000000);
+    sv.coins = Math.max(0, Math.min(Math.floor(angka(sv.coins, coinsLama)), plafonCoin));
+  } else {
+    sv.coins = Math.max(0, Math.min(Math.floor(angka(sv.coins, coinsLama)), coinsLama + 20000000));
+  }
   sv.skin = false; // Emas Legenda sudah dihapus
   // Item premium tidak bisa bertambah dari save
   for (const k of ['premiumJerseys','premiumLogos','premiumFrames']) {
     const lamaArr = adaLama && Array.isArray(lama[k]) ? lama[k] : [];
     sv[k] = (Array.isArray(sv[k]) ? sv[k] : []).filter(x => lamaArr.includes(x));
   }
-  // Pemain: rating/potensial mentok 99, umur wajar, skuad dibatasi
-  if (Array.isArray(sv.squad)) {
-    sv.squad = sv.squad.slice(0, 60);
-    for (const p of sv.squad) {
-      if (!p || typeof p !== 'object') continue;
-      if ('rat' in p) p.rat = Math.max(0, Math.min(99, angka(p.rat, 0)));
-      if ('pot' in p) p.pot = Math.max(0, Math.min(99, angka(p.pot, 0)));
-      if ('age' in p) p.age = Math.max(14, Math.min(45, angka(p.age, 20)));
+  // Pemain squad/academy/legends: rating tidak bisa melonjak, pemain baru dibatasi
+  if (u) {
+    if (!u.validasi) u.validasi = { waktu: Date.now(), pemain: {} };
+    if (!u.validasi.pemain) { u.validasi.pemain = {};
+      if (adaLama) for (const w of ['squad','academy','legends'])
+        if (Array.isArray(lama[w])) for (const p of lama[w])
+          if (p && p.id) u.validasi.pemain[p.id] = { rat: angka(p.rat,0), pot: angka(p.pot,0), sejak: 0, ratDasar: angka(p.rat,0) };
+    }
+    if (Array.isArray(sv.legends)) {
+      const asal = {};
+      if (adaLama) for (const w of ['squad','legends'])
+        if (Array.isArray(lama[w])) for (const p of lama[w]) if (p && p.name) asal[String(p.name).trim()] = p;
+      sv.legends = sv.legends.filter(p => p && asal[String(p.name||'').trim()]).slice(0,60);
+      for (const p of sv.legends) { const a = asal[String(p.name).trim()];
+        p.rat = Math.max(0, Math.min(99, angka(p.rat,0), angka(a.rat,99)));
+        p.pot = Math.max(0, Math.min(99, angka(p.pot,0), Math.max(angka(a.pot,0), p.rat))); }
+    }
+    const jam = Math.max(0, (Date.now() - (u.validasi.waktu || Date.now())) / 3600000);
+    const naikMaks = 2 + Math.floor(jam / 24) * 2;
+    for (const wadah of ['squad','academy','legends']) {
+      if (!Array.isArray(sv[wadah])) continue;
+      sv[wadah] = sv[wadah].slice(0, 60);
+      for (const p of sv[wadah]) {
+        if (!p || typeof p !== 'object') continue;
+        const dikenal = p.id ? u.validasi.pemain[p.id] : null;
+        if (dikenal) {
+          p.rat = Math.max(0, Math.min(99, angka(p.rat,0), (dikenal.ratDasar ?? dikenal.rat) + naikMaks));
+          p.pot = Math.max(0, Math.min(99, angka(p.pot,0), Math.max(dikenal.pot, p.rat)));
+        } else if (adaLama) {
+          p.rat = Math.max(0, Math.min(85, angka(p.rat,0)));
+          p.pot = Math.max(0, Math.min(90, angka(p.pot,0)));
+        } else {
+          p.rat = Math.max(0, Math.min(80, angka(p.rat,0)));
+          p.pot = Math.max(0, Math.min(88, angka(p.pot,0)));
+        }
+        if (wadah === 'academy') {
+          p.rat = Math.min(p.rat, 65); p.pot = Math.min(p.pot, 96);
+          if ('age' in p) p.age = Math.max(16, Math.min(20, angka(p.age, 17)));
+        } else if ('age' in p) p.age = Math.max(14, Math.min(45, angka(p.age, 20)));
+        // Cedera: waktu pulih dikunci server, tidak bisa dimajukan dari HP
+        const lamaP = adaLama && Array.isArray(lama[wadah]) ? lama[wadah].find(x => x && p.id && x.id === p.id) : null;
+        const sekarang = Date.now();
+        if (angka(p.inj,0) > 0) {
+          const maksPulih = sekarang + 7*24*3600000;
+          let pulih = angka(p.injUntil, 0);
+          if (!pulih) pulih = sekarang + (angka(p.injSev,1) >= 3 ? 5*24 : angka(p.injSev,1) === 2 ? 2*24 : 6) * 3600000;
+          if (lamaP && angka(lamaP.injUntil,0) > sekarang && !p.physioUsed) pulih = Math.max(pulih, angka(lamaP.injUntil,0));
+          p.injUntil = Math.min(pulih, maksPulih);
+          if (p.injUntil <= sekarang) { p.inj = 0; p.injUntil = 0; p.injType = null; p.injSev = 0; p.forced = false; }
+        } else { p.injUntil = 0; }
+        const parahLama = lamaP ? angka(lamaP.injSevere,0) : 0;
+        p.injSevere = Math.max(parahLama, Math.min(angka(p.injSevere,parahLama), parahLama + 1));
+        if (p.injSevere < 6) p.injRetire = false;
+        if (p.id) u.validasi.pemain[p.id] = { rat: p.rat, pot: p.pot,
+          sejak: dikenal ? (dikenal.sejak||0) : Date.now(),
+          ratDasar: dikenal ? Math.min(dikenal.ratDasar ?? dikenal.rat, p.rat) : p.rat };
+      }
     }
   }
   return sv;
 }
 app.post('/api/save', cekToken, (req, res) => {
   const u = db.users[req.nama];
-  const bersih = validasiSave(u.save, (req.body || {}).save);
-  if (!bersih) return res.status(400).json({ error: 'Save tidak valid' });
-  u.save = bersih;
+  const sv = validasiSave(u.save, (req.body || {}).save, u);
+  if (!sv) return res.status(400).json({ error: 'Save tidak valid' });
+  u.ipTerakhir = req.ip || '';
+  terimaSave(u, sv);
+  catatPemain(req.nama, u.save);
   simpan();
-  res.json({ ok: true, gems: bersih.gems, coins: bersih.coins });
+  res.json({ ok: true, gems: u.save.gems, coins: u.save.coins });
 });
 
 
 // Diamond resmi: hanya bertambah dari server (topup lunas, login harian, hadiah level, pintu pemilik).
 function tambahDiamondResmi(u,n){ if(!u.save||typeof u.save!=='object')u.save={};
   u.diamondResmi=(Number(u.diamondResmi)||0)+n;
-  u.save.gems=(Number(u.save.gems)||0)+n; }
+  kredit(u,n); }
 
 // ===== LOGIN HARIAN 1-2-3-4-5-6-10, bolong kembali ke 1 =====
 app.post('/api/login-harian', cekToken, (req, res) => {
@@ -174,6 +341,7 @@ app.post('/api/topup', cekToken, async (req, res) => {
 // Midtrans memanggil ini otomatis saat pembayaran berubah status
 app.post('/api/midtrans/notifikasi', (req, res) => {
   const n = req.body || {};
+  if (!MIDTRANS_SERVER_KEY) return res.status(503).json({ ok: false });
   const tanda = crypto.createHash('sha512')
     .update(String(n.order_id) + String(n.status_code) + String(n.gross_amount) + MIDTRANS_SERVER_KEY)
     .digest('hex');
@@ -181,7 +349,7 @@ app.post('/api/midtrans/notifikasi', (req, res) => {
   // tapi jangan kredit apa pun. Pembayaran asli tetap wajib tanda tangan cocok.
   if (tanda !== n.signature_key) return res.json({ ok: true, tes: true });
   const o = db.orders[n.order_id];
-  if (!o) return res.json({ ok: true });
+  if (!o || Number(n.gross_amount) !== o.harga) return res.json({ ok: true });
   const lunas = n.transaction_status === 'settlement' ||
     (n.transaction_status === 'capture' && n.fraud_status === 'accept');
   if (lunas && o.status !== 'lunas') {
@@ -192,8 +360,8 @@ app.post('/api/midtrans/notifikasi', (req, res) => {
       let masuk = o.diamond || 0;
       if (masuk > 0 && !u.bonusTopupPertama) { u.bonusTopupPertama = true; masuk = masuk * 2; }
       tambahDiamondResmi(u, masuk);
-      if (o.fame) u.save.elite = (Number(u.save.elite) || 0) + o.fame;
-      if (o.premiumHari) u.save.premiumUntil = Math.max(Date.now(), Number(u.save.premiumUntil) || 0) + o.premiumHari * 86400000;
+      if (o.fame || o.premiumHari) kredit(u, 0, o.fame || 0, o.premiumHari || 0);
+      if (o.fame >= 4) u.paketFame4 = true;
     }
     simpan();
   } else if (['expire','cancel','deny'].includes(n.transaction_status) && o.status === 'pending') {
@@ -214,7 +382,9 @@ function hadiahLevel(lv){ if(lv===50)return 50; if(lv===60)return 100; if(lv%10=
 app.post('/api/level-manager', cekToken, (req,res)=>{
   const u=db.users[req.nama];
   if(!u.levelManager) u.levelManager={exp:0,hadiahSampai:1};
-  const expBaru=Math.max(u.levelManager.exp, Math.floor(Number((req.body||{}).exp)||0));
+  const L=u.levelManager;
+  if(L.hari!==hariWib()){L.hari=hariWib();L.awalHari=L.exp;}
+  const expBaru=Math.max(L.exp, Math.min(angka((req.body||{}).exp), L.awalHari+EXP_PER_HARI));
   u.levelManager.exp=expBaru;
   const info=levelDariExp(expBaru);
   let hadiah=0; const naik=[];
@@ -347,9 +517,9 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
   db.liga.clubs[req.nama] = {
     nama: req.nama, manager: String(b.manager || req.nama), clubName: String(b.clubName),
     short: String(b.short || ''), country: b.country, div, group, slot,
-    c1: b.c1 || '#f5b942', c2: b.c2 || '#111827', rating: Number(b.rating) || 0,
+    c1: b.c1 || '#f5b942', c2: b.c2 || '#111827', rating: Math.min(99, angka(b.rating)),
     formation: b.formation || '4-3-3', pattern: b.pattern || 'polos', tactics: b.tactics || {},
-    squad: Array.isArray(b.squad) ? b.squad.slice(0, 25) : [],
+    squad: Array.isArray(b.squad) ? b.squad.slice(0, 25).map(p => p && { ...p, rat: Math.min(99, angka(p.rat)) }) : [],
     season: Number(b.season) || 1, week: Number(b.week) || 1, online: Date.now()
   };
   simpan();
@@ -436,13 +606,14 @@ app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
 // ===== KLAIM DIAMOND HARIAN FAME PASS: 1 musim 5/hari, 4 musim 7/hari =====
 app.post('/api/klaim-fame', cekToken, (req,res)=>{
   const u=db.users[req.nama]; const b=req.body||{};
-  if(!b.aktif) return res.json({aktif:false});
-  const hariIni=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta'}).format(new Date());
+  akun(u);
+  if(!b.aktif || u.sah.elite<=0) return res.json({aktif:false});
+  const hariIni=hariWib();
   if(u.klaimFameTerakhir===hariIni) return res.json({sudah:true});
   u.klaimFameTerakhir=hariIni;
-  const hadiah=b.paket4?7:5;
+  const hadiah=(u.paketFame4 || Object.values(db.orders).some(o=>o.nama===req.nama&&o.status==='lunas'&&o.fame>=4) || (MODE_TESTER && b.paket4))?7:5;
   if(!u.save||typeof u.save!=='object')u.save={};
-  u.save.gems=(Number(u.save.gems)||0)+hadiah;
+  kredit(u,hadiah);
   simpan();
   res.json({sudah:false,hadiah});
 });
@@ -470,7 +641,7 @@ app.post('/api/teman/tambah', cekToken, (req,res)=>{
 app.post('/api/teman/jawab', cekToken, (req,res)=>{
   const dari=String((req.body||{}).nama||""); const terima=!!(req.body||{}).terima;
   const u=db.users[req.nama]; temanInit(u);
-  const t=db.users[dari]; if(t)temanInit(t);
+  const t=adaUser(dari)?db.users[dari]:null; if(t)temanInit(t);
   u.mintaMasuk=u.mintaMasuk.filter(n=>n!==dari);
   if(t)t.mintaKeluar=t.mintaKeluar.filter(n=>n!==req.nama);
   if(terima&&t){ if(!u.teman.includes(dari))u.teman.push(dari); if(!t.teman.includes(req.nama))t.teman.push(req.nama); }
@@ -540,9 +711,10 @@ app.post('/api/asosiasi/perluas', cekToken, (req,res)=>{
   const minta=Math.floor(Number((req.body||{}).jumlah)||0);
   if(minta<=0) return res.json({ok:false,pesan:"Isi nominal patungan dulu"});
   if(resmi<=0) return res.json({ok:false,pesan:"Diamond resmimu 0. Patungan hanya dari diamond topup/login harian, bukan edit save"});
-  const bayar=Math.min(biaya-(a.donasi||0),minta,resmi);
+  const bayar=Math.min(biaya-(a.donasi||0),minta,resmi,akun(u).sah.gems);
+  if(bayar<=0) return res.json({ok:false,pesan:"Saldo diamond tidak cukup"});
   u.diamondResmi=resmi-bayar;
-  if(u.save)u.save.gems=Math.max(0,(Number(u.save.gems)||0)-bayar);
+  kredit(u,-bayar);
   a.donasi=(a.donasi||0)+bayar;
   a.riwayatPatungan=a.riwayatPatungan||[];a.riwayatPatungan.push({dari:(u.save||{}).manager||req.nama,jumlah:bayar,at:Date.now()});a.riwayatPatungan=a.riwayatPatungan.slice(-50);
   let pesan="Patungan masuk "+bayar+"💎 ("+a.donasi+"/"+biaya+")";
@@ -552,45 +724,251 @@ app.post('/api/asosiasi/perluas', cekToken, (req,res)=>{
 
 
 
+// ===== CATATAN ANTI-CHEAT: YANG HARUS DICATAT SERVER =====
+// Sudah: Diamond/Fame/Premium resmi, order topup, EXP harian, plafon coin harian,
+//        waktu pulih + hitungan cedera parah, academy, legends, latihan reset 07.00 WIB (game).
+// Belum: riwayat coin masuk-keluar, asal + kepemilikan pemain (anti duplikat),
+//        skuad liga online dari catatan server, hasil pertandingan + trofi dihitung server,
+//        musim/pekan resmi dikunci server.
+// Batal/dihapus: spin gacha, pity GOAT.
+// Diamond hasil curang yang terlanjur masuk: kurangi lewat /rahasia isi angka minus, misal -500.
+
 // ===== PINTU RAHASIA PEMILIK: kunci hanya di Railway Variables =====
 app.get('/rahasia', (req,res)=>{
   res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
   <body style="font-family:sans-serif;background:#0a0f1c;color:#fff;padding:24px;max-width:380px;margin:auto">
-  <h2>🔐 Pintu Pemilik</h2>
-  <p style="color:#94a3b8">Kata kunci tidak disimpan di mana pun, ketik sendiri tiap kali.</p>
+  <h2>\u{1F510} Pintu Pemilik</h2>
+  <p style="color:#94a3b8">Kata kunci tidak disimpan di mana pun, ketik sendiri tiap kali. Angka minus untuk mengurangi.</p>
   <label>Kata kunci<br><input id="k" type="password" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 14px"></label>
-  <label>Nama akun / manager<br><input id="n" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 14px"></label>
-  <label>Jumlah diamond<br><input id="d" type="number" value="100" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 18px"></label>
-  <button onclick="kirim()" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900;font-size:16px">KIRIM DIAMOND</button>
-  <p id="hasil" style="font-weight:700"></p>
+  <label>Nama akun / manager<br><input id="n" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 18px"></label>
+  <button onclick="kirim('lihat')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#38bdf8;font-weight:900;margin-bottom:6px">\u{1F440} LIHAT AKUN</button>
+  <h3>\u{1F48E} Diamond</h3>
+  <input id="d" type="number" value="100" style="width:100%;padding:12px;border-radius:10px;border:0;margin:0 0 10px">
+  <button onclick="kirim('diamond')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900">KIRIM DIAMOND</button>
+  <h3>\u{1FA99} Coin / Gold</h3>
+  <input id="c" type="number" value="1000000" style="width:100%;padding:12px;border-radius:10px;border:0;margin:0 0 10px">
+  <button onclick="kirim('coin')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900">KIRIM COIN</button>
+  <h3>\u26BD Pemain</h3>
+  <label>Nama pemain<br><input id="pn" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <label>Posisi<br><select id="pp" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px">
+  <option>GK</option><option>DF</option><option selected>MF</option><option>FW</option></select></label>
+  <label>Rating<br><input id="pr" type="number" value="80" min="1" max="99" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <label>Umur<br><input id="pa" type="number" value="21" min="15" max="40" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('tambah-pemain')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#34d399;font-weight:900;margin-bottom:10px">TAMBAH PEMAIN KE SKUAD</button>
+  <button onclick="kirim('hapus-pemain')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900">HAPUS PEMAIN DARI KLUB</button>
+  <h3>\u{1F338} Fame Pass / Premium</h3>
+  <label>Fame Pass (musim, minus untuk cabut)<br><input id="f" type="number" value="1" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('fame')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900;margin-bottom:10px">KIRIM FAME PASS</button>
+  <label>Premium (hari, minus untuk cabut)<br><input id="ph" type="number" value="30" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('premium')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900">KIRIM PREMIUM</button>
+  <h3>\u{1F511} Akun</h3>
+  <label>Kata sandi baru<br><input id="sb" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('reset-sandi')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#38bdf8;font-weight:900;margin-bottom:10px">RESET KATA SANDI</button>
+  <button onclick="kirim('ban')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900;margin-bottom:10px">BAN AKUN</button>
+  <button onclick="kirim('unban')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#34d399;font-weight:900;margin-bottom:10px">UNBAN AKUN</button>
+  <button onclick="kirim('paksa-keluar')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#94a3b8;font-weight:900;margin-bottom:10px">PAKSA KELUAR</button>
+  <label>Ketik HAPUS untuk hapus akun permanen<br><input id="konf" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('hapus-akun')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#ef4444;color:#fff;font-weight:900">HAPUS AKUN PERMANEN</button>
+  <h3>\u{1F30D} Semua Pemain</h3>
+  <p style="color:#94a3b8">Pakai angka Diamond dan Coin di atas untuk hadiah massal.</p>
+  <button onclick="kirim('hadiah-massal')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#f5b942;font-weight:900;margin-bottom:10px">HADIAH KE SEMUA AKUN</button>
+  <label>Teks pengumuman<br><input id="teks" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('pengumuman')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#38bdf8;font-weight:900;margin-bottom:10px">KIRIM PENGUMUMAN</button>
+  <label>Ketik RESET untuk semua balik Musim 1 Pekan 1<br><input id="konf2" style="width:100%;padding:12px;border-radius:10px;border:0;margin:6px 0 10px"></label>
+  <button onclick="kirim('reset-musim')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900;margin-bottom:10px">RESET MUSIM SEMUA</button>
+  <button onclick="kirim('cek-kembar')" style="width:100%;padding:14px;border:0;border-radius:999px;background:#fb7185;font-weight:900;margin-bottom:10px">\u{1F575} CEK AKUN KEMBAR + PINDAH PEMAIN</button>
+  <button onclick="backup()" style="width:100%;padding:14px;border:0;border-radius:999px;background:#34d399;font-weight:900">UNDUH BACKUP DATA</button>
+  <p id="hasil" style="font-weight:700;white-space:pre-wrap;line-height:1.6"></p>
   <script>
-  async function kirim(){
+  async function kirim(jenis){
+    const v=id=>document.getElementById(id).value;
     const r=await fetch('/api/rahasia',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({kunci:document.getElementById('k').value,nama:document.getElementById('n').value,diamond:Number(document.getElementById('d').value)})});
+      body:JSON.stringify({kunci:v('k'),nama:v('n'),jenis:jenis,diamond:Number(v('d')),coin:Number(v('c')),
+        pemain:v('pn'),pos:v('pp'),rat:Number(v('pr')),age:Number(v('pa')),fame:Number(v('f')),premiumHari:Number(v('ph')),sandiBaru:v('sb'),teks:v('teks'),konfirmasi:v('konf'),konfirmasi2:v('konf2')})});
     const j=await r.json();
     document.getElementById('hasil').textContent=j.pesan;
   }
+  async function backup(){
+    const r=await fetch('/api/rahasia',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({kunci:document.getElementById('k').value,jenis:'backup'})});
+    const j=await r.json();
+    if(!j.ok){document.getElementById('hasil').textContent=j.pesan;return;}
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([j.data],{type:'application/json'}));
+    a.download='backup-famworld.json';a.click();
+    document.getElementById('hasil').textContent='Backup terunduh';
+  }
   </script></body>`);
 });
-app.post('/api/rahasia', (req,res)=>{
+
+app.post('/api/rahasia', batasi(5), (req,res)=>{
   const kunciServer=process.env.KUNCI_RAHASIA||"";
   const b=req.body||{};
   if(!kunciServer) return res.json({ok:false,pesan:"KUNCI_RAHASIA belum dipasang di Railway Variables"});
-  if(String(b.kunci||"")!==kunciServer) return res.json({ok:false,pesan:"Kata kunci salah"});
+  if(!sama(b.kunci||"",kunciServer)) return res.json({ok:false,pesan:"Kata kunci salah"});
+  if (b.jenis==='cek-kembar') {
+    const perIp={};
+    for (const n of Object.keys(db.users)) {
+      const ip=db.users[n].ipTerakhir;
+      if (ip) (perIp[ip]=perIp[ip]||[]).push(n);
+    }
+    const baris=['Akun IP sama (kemungkinan satu orang):'];
+    let ada=false;
+    for (const ip of Object.keys(perIp))
+      if (perIp[ip].length>1) { ada=true; baris.push('- '+perIp[ip].join(', ')); }
+    if (!ada) baris.push('- belum ada');
+    baris.push(''); baris.push('Pemain pindah antar akun (terbaru dulu):');
+    const pindah=db.pindahPemain||[];
+    if (!pindah.length) baris.push('- belum ada catatan');
+    for (const x of pindah.slice(0,30))
+      baris.push((x.ipSama?'\u26A0 IP SAMA ':'- ')+x.pemain+' rating '+x.rat+': '+x.dari+' -> '+x.ke
+        +' ('+new Date(x.waktu).toLocaleString('id-ID')+')');
+    return res.json({ok:true,pesan:baris.join("\n")});
+  }
+  if (b.jenis==='backup') return res.json({ok:true,data:JSON.stringify(db)});
+  if (b.jenis==='pengumuman') {
+    const teks=String(b.teks||"").trim().slice(0,300);
+    if(!teks) return res.json({ok:false,pesan:"Teks pengumuman kosong"});
+    db.pengumuman={teks:teks,waktu:Date.now()};
+    let nP=0;
+    for (const namaU of Object.keys(db.users)) {
+      const uu=db.users[namaU];
+      if (uu.save && typeof uu.save==='object') { masukPengumuman(uu.save); nP++; }
+    }
+    simpan();
+    return res.json({ok:true,pesan:"Pengumuman masuk ke Pesan "+nP+" akun: "+teks});
+  }
+  if (b.jenis==='hadiah-massal' || b.jenis==='reset-musim') {
+    if (b.jenis==='reset-musim' && b.konfirmasi2!=='RESET')
+      return res.json({ok:false,pesan:"Ketik RESET dulu untuk konfirmasi"});
+    let n=0;
+    for (const namaU of Object.keys(db.users)) {
+      const uu=db.users[namaU]; if(!uu.save||typeof uu.save!=='object')uu.save={}; akun(uu); n++;
+      if (b.jenis==='reset-musim') {
+        if(!Array.isArray(uu.sesuai))uu.sesuai=[];
+        uu.sesuaiNo=(uu.sesuaiNo||0)+1; uu.sesuai.push({no:uu.sesuaiNo,musim:true});
+        terapkanSesuai(uu,uu.save);
+      } else {
+        const gd=Math.floor(Number(b.diamond)||0), gc=Math.floor(Number(b.coin)||0);
+        if (gd) kredit(uu,gd);
+        if (gc) { if(!Array.isArray(uu.sesuai))uu.sesuai=[];
+          uu.sesuaiNo=(uu.sesuaiNo||0)+1; uu.sesuai.push({no:uu.sesuaiNo,coin:gc});
+          terapkanSesuai(uu,uu.save); }
+      }
+    }
+    simpan();
+    return res.json({ok:true,pesan:b.jenis==='reset-musim'
+      ? n+" akun balik Musim 1 Pekan 1"
+      : "Hadiah terkirim ke "+n+" akun"});
+  }
   const target=String(b.nama||"").trim();
   const kunci=Object.keys(db.users).find(n=>n.toLowerCase()===target.toLowerCase()||(((db.users[n].save||{}).manager||"").toLowerCase()===target.toLowerCase()));
   if(!kunci) return res.json({ok:false,pesan:"Akun tidak ditemukan"});
+  const u0=db.users[kunci]; if(!u0.save||typeof u0.save!=='object')u0.save={};
+  const antre=(a)=>{ if(!Array.isArray(u0.sesuai))u0.sesuai=[];
+    u0.sesuaiNo=(u0.sesuaiNo||0)+1; a.no=u0.sesuaiNo; u0.sesuai.push(a); u0.sesuai=u0.sesuai.slice(-100);
+    terapkanSesuai(u0,u0.save); simpan(); };
+  if (b.jenis==='fame') {
+    akun(u0);
+    const jf=Math.floor(Number(b.fame)||0);
+    if(!jf) return res.json({ok:false,pesan:"Jumlah Fame Pass kosong"});
+    const nyataF=jf<0?-Math.min(-jf,Math.max(0,u0.sah.elite)):jf;
+    if(!nyataF) return res.json({ok:false,pesan:"Fame Pass "+kunci+" sudah 0"});
+    kredit(u0,0,nyataF); simpan();
+    return res.json({ok:true,pesan:"Fame Pass "+kunci+" sekarang "+u0.sah.elite+" musim"});
+  }
+  if (b.jenis==='premium') {
+    akun(u0);
+    const hari=Math.floor(Number(b.premiumHari)||0);
+    if(!hari) return res.json({ok:false,pesan:"Jumlah hari Premium kosong"});
+    if (hari<0) u0.sah.premium=0;
+    else u0.sah.premium=Math.max(Date.now(),u0.sah.premium)+hari*86400000;
+    if (u0.save) tempel(u0,u0.save);
+    simpan();
+    return res.json({ok:true,pesan:hari<0?"Premium "+kunci+" dicabut":"Premium "+kunci+" aktif sampai "+new Date(u0.sah.premium).toLocaleDateString('id-ID')});
+  }
+  if (b.jenis==='reset-sandi') {
+    const sb=String(b.sandiBaru||"");
+    if(sb.length<4) return res.json({ok:false,pesan:"Kata sandi baru minimal 4 huruf"});
+    u0.sandi=hash(sb); u0.token=tokenBaru(); simpan();
+    return res.json({ok:true,pesan:"Kata sandi "+kunci+" diganti, dia harus masuk ulang pakai sandi baru"});
+  }
+  if (b.jenis==='ban' || b.jenis==='unban') {
+    u0.ban = b.jenis==='ban'; if (u0.ban) u0.token=tokenBaru(); simpan();
+    return res.json({ok:true,pesan:kunci+(u0.ban?" diban, tidak bisa masuk":" diunban, bisa masuk lagi")});
+  }
+  if (b.jenis==='paksa-keluar') {
+    u0.token=tokenBaru(); simpan();
+    return res.json({ok:true,pesan:kunci+" dipaksa keluar, harus masuk ulang"});
+  }
+  if (b.jenis==='hapus-akun') {
+    if (b.konfirmasi!=='HAPUS') return res.json({ok:false,pesan:"Ketik HAPUS dulu untuk konfirmasi"});
+    delete db.users[kunci]; simpan();
+    return res.json({ok:true,pesan:"Akun "+kunci+" terhapus permanen dari server"});
+  }
+  if (b.jenis==='lihat') {
+    akun(u0);
+    const sv=u0.save||{};
+    const baris=[];
+    baris.push("Akun: "+kunci+(sv.manager?" ("+sv.manager+")":""));
+    baris.push("Klub: "+(sv.clubName||"-")+" \u2022 Musim "+(sv.season||"-")+" Pekan "+(sv.week||"-"));
+    baris.push("Diamond: "+angka(u0.sah.gems)+" \u2022 Coin: "+angka(sv.coins));
+    baris.push("Fame Pass: "+angka(u0.sah.elite)+" musim \u2022 Premium: "+(angka(u0.sah.premium)>Date.now()?new Date(u0.sah.premium).toLocaleDateString('id-ID'):"tidak aktif"));
+    if (u0.levelManager) baris.push("EXP manager: "+angka(u0.levelManager.exp));
+    const daftar=(judul,arr)=>{
+      baris.push(""); baris.push(judul+" ("+(Array.isArray(arr)?arr.length:0)+"):");
+      if (Array.isArray(arr)) for (const p of arr.slice().sort((a,b)=>angka(b.rat)-angka(a.rat)))
+        if (p) baris.push("- "+p.name+" "+(p.pos||"")+" "+angka(p.rat)+" umur "+angka(p.age)
+          +(angka(p.inj)>0?" \u2022 cedera":"")+(angka(p.injSevere)>0?" \u2022 cedera parah "+angka(p.injSevere)+"x":""));
+    };
+    daftar("Skuad",sv.squad); daftar("Academy",sv.academy); daftar("Legends",sv.legends);
+    return res.json({ok:true,pesan:baris.join("\n")});
+  }
+  if (b.jenis==='coin') {
+    const jumlahCoin=Math.floor(Number(b.coin)||0);
+    if(!jumlahCoin) return res.json({ok:false,pesan:"Jumlah coin kosong"});
+    const nyataCoin = jumlahCoin<0 ? -Math.min(-jumlahCoin, Math.max(0,angka(u0.save.coins))) : jumlahCoin;
+    if(!nyataCoin) return res.json({ok:false,pesan:"Coin "+kunci+" sudah 0"});
+    antre({coin:nyataCoin});
+    return res.json({ok:true,pesan:(nyataCoin<0?"Coin "+kunci+" dikurangi "+(-nyataCoin):"Coin "+nyataCoin+" masuk ke "+kunci)+". Total sekarang "+u0.save.coins});
+  }
+  if (b.jenis==='hapus-pemain') {
+    const namaP=String(b.pemain||"").trim();
+    if(!namaP) return res.json({ok:false,pesan:"Nama pemain kosong"});
+    antre({hapus:namaP.toLowerCase()});
+    return res.json({ok:true,pesan:"Pemain "+namaP+" dihapus dari klub "+kunci});
+  }
+  if (b.jenis==='tambah-pemain') {
+    const namaP=String(b.pemain||"").trim();
+    if(!namaP) return res.json({ok:false,pesan:"Nama pemain kosong"});
+    const rat=Math.max(1,Math.min(99,Math.floor(Number(b.rat)||80)));
+    const pemain={id:"rahasia-"+Date.now(),name:namaP,pos:['GK','DF','MF','FW'].includes(b.pos)?b.pos:'MF',
+      age:Math.max(15,Math.min(40,Math.floor(Number(b.age)||21))),rat:rat,pot:rat,val:rat*100000,wage:rat*1000,
+      nat:0,stam:100,morale:80,inj:0,injUntil:0,injSevere:0,starter:false,xp:0,apps:0,injCount:0,injWeeks:0,
+      stats:{apps:0,goals:0,assists:0,ratingSum:0,ratingCount:0,yellows:0,reds:0},contract:3,
+      skin:Math.floor(Math.random()*5),hair:Math.floor(Math.random()*5),hairC:Math.floor(Math.random()*4)};
+    antre({tambah:pemain});
+    return res.json({ok:true,pesan:"Pemain "+namaP+" rating "+rat+" masuk skuad "+kunci});
+  }
   const jumlah=Math.floor(Number(b.diamond)||0);
   if(!jumlah) return res.json({ok:false,pesan:"Jumlah diamond kosong"});
   const u=db.users[kunci]; if(!u.save||typeof u.save!=='object')u.save={};
-  tambahDiamondResmi(u,jumlah); simpan();
-  res.json({ok:true,pesan:"Berhasil, "+jumlah+" diamond masuk ke "+kunci+". Total sekarang "+u.save.gems});
+  akun(u);
+  const nyata = jumlah < 0 ? -Math.min(-jumlah, Math.max(0,u.sah.gems)) : jumlah;
+  if(!nyata) return res.json({ok:false,pesan:"Saldo diamond "+kunci+" sudah 0, tidak ada yang bisa dikurangi"});
+  tambahDiamondResmi(u,nyata); simpan();
+  res.json({ok:true,pesan: nyata<0
+    ? "Berhasil, diamond "+kunci+" dikurangi "+(-nyata)+". Total sekarang "+u.save.gems
+    : "Berhasil, "+nyata+" diamond masuk ke "+kunci+". Total sekarang "+u.save.gems});
 });
 
 
 
 // ===== KEBIJAKAN PRIVASI (link untuk Play Store) =====
 app.get('/privasi', (req,res)=>{ res.type('html').send("<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Kebijakan Privasi \u2014 FAM World</title>\n<style>body{font-family:system-ui,sans-serif;background:#0a0f1c;color:#e2e8f0;margin:0;padding:28px 20px 48px;line-height:1.65}\nmain{max-width:640px;margin:auto}h1{font-style:italic;margin:0 0 4px}.sub{color:#94a3b8;font-size:13px;font-weight:700}\nh2{color:#f5b942;font-size:16px;margin:22px 0 6px}ul{padding-left:20px}li{margin:5px 0}</style></head>\n<body><main><h1>Kebijakan Privasi</h1>\n<p class=\"sub\">FAM World \u2014 Football Arena Manager \u2022 Terakhir diperbarui 30 Desember 2026</p>\n<p>Kebijakan ini menjelaskan data apa yang dikumpulkan FAM World, untuk apa dipakai, dan hakmu atas data itu. Dengan membuat akun dan bermain, kamu menyetujui kebijakan ini.</p>\n<h2>1. Data yang kami kumpulkan</h2>\n<ul>\n<li><b>Data akun:</b> nama akun (email yang kamu pakai untuk masuk) dan kata sandi. Kata sandi tidak disimpan dalam bentuk asli, melainkan dalam bentuk hash yang tidak bisa dibaca kembali.</li>\n<li><b>Data permainan:</b> nama manager, nama klub, skuad, taktik, saldo coin dan Diamond, progres musim, pencapaian, dan pengaturanmu. Data ini disimpan di server agar save-mu bisa dibuka lagi di perangkat mana pun.</li>\n<li><b>Foto profil:</b> hanya jika kamu sendiri mengunggahnya sebagai foto manager.</li>\n<li><b>Chat:</b> pesan yang kamu kirim di chat asosiasi dan fitur sosial lain, beserta nama manager pengirimnya.</li>\n<li><b>Data pembayaran:</b> pembelian Diamond, Fame Pass, dan Premium diproses oleh Midtrans. Kami hanya menerima status pembayaran (lunas/gagal) dan jumlahnya. Kami tidak pernah menerima atau menyimpan nomor kartu, PIN, atau data perbankanmu.</li>\n<li><b>Data di perangkat:</b> game menyimpan cadangan save dan pengaturan di penyimpanan lokal perangkatmu (local storage) agar game tetap bisa dibuka saat koneksi bermasalah.</li>\n</ul>\n<p>Kami tidak mengumpulkan lokasi GPS, kontak, daftar aplikasi, atau data iklan. Game ini tidak memakai layanan analitik atau pelacak iklan pihak ketiga.</p>\n<h2>2. Untuk apa data dipakai</h2>\n<ul>\n<li>Menjalankan akun dan menyimpan progres permainanmu di server.</li>\n<li>Menampilkan klub dan manager lain di liga, klasemen, pencarian, dan asosiasi.</li>\n<li>Memproses pembelian dan memberikan Diamond/Fame Pass/Premium yang kamu beli.</li>\n<li>Mencegah kecurangan, misalnya memvalidasi save yang dikirim ke server.</li>\n</ul>\n<h2>3. Data yang terlihat pemain lain</h2>\n<p>Nama manager, nama klub, logo, foto profil (jika diunggah), level manager, dan isi chat yang kamu kirim dapat dilihat pemain lain. Jangan membagikan data pribadi seperti nomor telepon, alamat, atau kata sandi di chat maupun nama klub.</p>\n<h2>4. Berbagi data ke pihak lain</h2>\n<p>Kami tidak menjual data pribadimu. Data hanya dibagikan ke penyedia layanan yang menjalankan game ini: penyedia server tempat save disimpan, dan Midtrans untuk memproses pembayaran. Data juga dapat dibuka jika diwajibkan oleh hukum.</p>\n<h2>5. Keamanan</h2>\n<p>Kata sandi disimpan dalam bentuk hash, akses save memerlukan token akunmu, dan saldo Diamond/Fame Pass/Premium hanya dapat bertambah dari server. Meski begitu, tidak ada sistem yang 100% aman, jadi gunakan kata sandi yang tidak dipakai di layanan lain dan jangan bagikan ke siapa pun.</p>\n<h2>6. Penyimpanan dan penghapusan</h2>\n<p>Data akun dan save disimpan selama akunmu aktif. Kamu dapat meminta penghapusan akun beserta seluruh datanya dengan menghubungi pengembang lewat email <a href=\"mailto:sugafamworld@gmail.com\" style=\"color:#f5b942\">sugafamworld@gmail.com</a>. Setelah dihapus, progres permainan tidak dapat dikembalikan.</p>\n<h2>7. Anak-anak</h2>\n<p>Game ini tidak ditujukan untuk anak di bawah 13 tahun. Jika kamu orang tua dan mengetahui anakmu membuat akun, hubungi kami untuk penghapusan data.</p>\n<h2>8. Perubahan kebijakan</h2>\n<p>Kebijakan ini dapat diperbarui. Perubahan penting akan ditampilkan di dalam game, dan tanggal pembaruan di atas akan diganti.</p>\n<h2>9. Kontak</h2>\n<p>Pertanyaan soal privasi dan permintaan penghapusan data: hubungi pengembang (SUGAPAY) lewat email <a href=\"mailto:sugafamworld@gmail.com\" style=\"color:#f5b942\">sugafamworld@gmail.com</a>.</p></main></body></html>"); });
+
+// ===== HAPUS AKUN (syarat Play Store) =====
+app.post('/api/hapus-akun', cekToken, (req,res)=>{ delete db.users[req.nama]; simpan(); res.json({ok:true,pesan:'Akun dan seluruh data terhapus'}); });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Server FAM jalan di port ' + PORT));
