@@ -20,7 +20,7 @@ let db = { users: {} };
 if (fs.existsSync(DB)) db = JSON.parse(fs.readFileSync(DB, 'utf8'));
 if (!db.users) db.users = {};
 if (!db.orders) db.orders = {};
-const simpan = () => { fs.writeFileSync(DB + '.tmp', JSON.stringify(db)); fs.renameSync(DB + '.tmp', DB); };
+const simpan = () => { try { fs.writeFileSync(DB + '.tmp', JSON.stringify(db)); fs.renameSync(DB + '.tmp', DB); } catch (e) { console.error('GAGAL SIMPAN', e.message); } };
 const tokenBaru = () => crypto.randomBytes(24).toString('hex');
 
 // ===== SANDI (scrypt + garam). Hash lama SHA-256 otomatis diperbarui saat login =====
@@ -185,6 +185,8 @@ app.post('/api/daftar', batasi(10), (req, res) => {
   simpan();
   res.json({ token });
 });
+
+app.get('/api/sehat', (req, res) => res.json({ ok: true, akun: Object.keys(db.users).length, ligaEra: db.ligaEra || 0 }));
 
 // Masuk
 app.post('/api/masuk', batasi(20), (req, res) => {
@@ -493,6 +495,13 @@ app.get('/api/kapten', cekToken, (req,res)=>{ res.json(db.users[req.nama].kapten
 
 // ===== LIGA ONLINE + CUP (pemain vs pemain, otomatis ikut jam) =====
 if (!db.liga) db.liga = { clubs: {}, hasil: {}, grupMulai: {} };
+// ===== ERA BARU: satu Liga Online saja, mulai dari 0 (sekali jalan) =====
+const LIGA_ERA = 2;
+if (db.ligaEra !== LIGA_ERA) {
+  db.liga = { clubs: {}, hasil: {}, grupMulai: {} };
+  Object.values(db.users).forEach(u => { if (u) { u.divServer = 6; u.hadiahMusim = {}; } });
+  db.ligaEra = LIGA_ERA; simpan();
+}
 if (!db.liga.grupMulai) db.liga.grupMulai = {};
 if (!db.liga.hasil) db.liga.hasil = {};
 const KAPASITAS_GRUP = 16;
@@ -501,6 +510,8 @@ const PEKAN_CUP = [7, 14, 21, 28];
 const NAMA_BABAK = ['16 Besar', '8 Besar', 'Semifinal', 'Final'];
 const NAMA_BOT = ['Garuda Muda','Banteng Timur','Elang Pesisir','Macan Selatan','Rajawali FC','Bintang Utara','Singa Baruna','Kuda Hitam','Pantai Biru','Gunung Api','Sungai Emas','Harimau Kecil','Cakra Buana','Tunas Bangsa','Wijaya Kusuma','Arunika FC'];
 const MGR_BOT = ['Budi Santoso','Agus Wijaya','Rudi Hartono','Dedi Supriadi','Hendra Gunawan','Fajar Ramadhan','Yusuf Maulana','Rizky Pratama','Andi Kurniawan','Bambang Sutrisno','Eko Purnomo','Dimas Aditya','Galih Permana','Ilham Saputra','Joko Prasetyo','Wahyu Hidayat'];
+const MGR_NEGARA=[["Budi Santoso", "Agus Wijaya", "Rudi Hartono", "Dedi Supriadi", "Hendra Gunawan", "Fajar Ramadhan", "Andi Kurniawan", "Bambang Sutrisno"], ["Carlos Mendez", "Javier Ortega", "Miguel Torres", "Alejandro Ruiz", "Fernando Garcia", "Sergio Navarro", "Raul Jimenez", "Diego Alonso"], ["James Whitaker", "Oliver Bennett", "Harry Thompson", "George Walker", "Jack Harrison", "Thomas Reed", "William Clarke", "Edward Hughes"], ["Marco Rossi", "Luca Bianchi", "Giovanni Romano", "Alessandro Greco", "Matteo Marino", "Francesco Costa", "Andrea Conti", "Stefano Ricci"], ["Lukas Weber", "Felix Wagner", "Jonas Becker", "Maximilian Hoffmann", "Leon Schneider", "Paul Fischer", "Finn Koch", "Noah Richter"], ["Lucas Martin", "Hugo Bernard", "Louis Dubois", "Gabriel Moreau", "Raphael Laurent", "Arthur Simon", "Jules Michel", "Ethan Leroy"], ["Joao Santos", "Miguel Costa", "Tiago Ferreira", "Andre Silva", "Bruno Almeida", "Ricardo Pereira", "Diogo Carvalho", "Goncalo Rocha"], ["Daan de Vries", "Sem Jansen", "Lucas Bakker", "Finn Visser", "Milan Smit", "Jesse Meijer", "Thijs de Boer", "Bram Mulder"], ["Gabriel Santos", "Lucas Oliveira", "Matheus Souza", "Rafael Costa", "Bruno Almeida", "Thiago Pereira", "Vinicius Rocha", "Andre Ferreira"], ["Santiago Fernandez", "Mateo Gonzalez", "Lucas Rodriguez", "Martin Lopez", "Nicolas Martinez", "Tomas Garcia", "Joaquin Perez", "Facundo Sanchez"], ["Haruto Tanaka", "Sota Yamamoto", "Ren Nakamura", "Yuto Kobayashi", "Kaito Ito", "Riku Watanabe", "Sora Takahashi", "Daiki Suzuki"], ["Minjun Kim", "Seojun Lee", "Jiho Park", "Hyunwoo Choi", "Donghyun Kang", "Taeyang Cho", "Jaein Yoon", "Sanghoon Han"], ["James Miller", "Michael Johnson", "Robert Williams", "David Brown", "John Jones", "William Garcia", "Richard Davis", "Joseph Wilson"], ["Santiago Hernandez", "Mateo Garcia", "Sebastian Martinez", "Leonardo Lopez", "Emiliano Gonzalez", "Diego Perez", "Fernando Sanchez", "Alejandro Ramirez"], ["Emre Yilmaz", "Mert Kaya", "Burak Demir", "Kerem Sahin", "Arda Celik", "Deniz Arslan", "Kaan Erdogan", "Onur Ozturk"], ["Jack Smith", "Oliver Jones", "William Brown", "Noah Taylor", "Lucas Wilson", "Henry Thompson", "Leo White", "Charlie Martin"]];
+function mgrBot(country,slot,geser){const a=MGR_NEGARA[country]||MGR_NEGARA[0];return a[(slot*3+(geser||0))%a.length];}
 const WARNA_BOT = [['#dc2626','#111827'],['#2563eb','#f8fafc'],['#16a34a','#fef08a'],['#f59e0b','#111827'],['#7c3aed','#f8fafc'],['#0891b2','#111827'],['#db2777','#111827'],['#65a30d','#111827']];
 function acakTetap(teks) { let h = 2166136261; for (let i = 0; i < teks.length; i++) { h ^= teks.charCodeAt(i); h = Math.imul(h, 16777619); } return () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return ((h >>> 0) % 10000) / 10000; }; }
 function grupUntuk(country, div, nama) {
@@ -518,7 +529,7 @@ function awalGrup(c) {
     // migrasi data lama: kunci lama ada musimnya di belakang, ambil yang paling awal
     const lama = Object.keys(db.liga.grupMulai).filter(k => k.startsWith(dasar + '|')).map(k => db.liga.grupMulai[k]).filter(Boolean);
     const t = lama.length ? Math.min(...lama) : Date.now();
-    const d = new Date(t); d.setHours(0, 0, 0, 0);
+    const d = new Date(t); d.setHours(0, 0, 0, 0); if (!lama.length) d.setDate(d.getDate() + 1); // grup baru: pekan 1 mulai besok, klasemen 0 semua
     db.liga.grupMulai[dasar] = d.getTime(); simpan();
   }
   return db.liga.grupMulai[dasar];
@@ -549,8 +560,12 @@ function klubBot(saya, slot, mainMaks, musim) {
     else { gf += Math.floor(rnd() * 2); ga += 1 + Math.floor(rnd() * 3); }
   }
   const warna = WARNA_BOT[slot % WARNA_BOT.length];
-  return { clubName: NAMA_BOT[(slot + saya.group * 3) % NAMA_BOT.length], short: 'FC',
-    manager: MGR_BOT[(slot * 5 + saya.group) % MGR_BOT.length], c1: warna[0], c2: warna[1],
+  const negBot = NEGARA_RANK[saya.country] || NEGARA_RANK[0];
+  const kotaBot = negBot[1][(slot + saya.group * 5 + saya.div * 3) % negBot[1].length];
+  const polaBot = saya.country === 0 ? ['PS {c}','{c} FC','{c} Raya','Persada {c}','Garuda {c}','{c} United','Bintang {c}'] : ['{c} FC','{c} United','{c} City','{c} Rovers','{c} Athletic','{c}'];
+  const namaBot = polaBot[(slot + saya.group) % polaBot.length].replace('{c}', kotaBot);
+  return { clubName: namaBot, short: kotaBot.slice(0,3).toUpperCase(),
+    manager: mgrBot(saya.country,slot,saya.group), c1: warna[0], c2: warna[1],
     rating, slot, main: mainMaks, menang, seri, kalah: mainMaks - menang - seri,
     gf, ga, poin: menang * 3 + seri, saya: false, onlineBaru: false };
 }
@@ -1072,8 +1087,6 @@ app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
     return {poin,menang,seri,kalah};
   };
   const hasil=[]; let pekanAcuan=3;
-  const negaraDivAda=new Set();
-  Object.values(db.liga.clubs||{}).forEach(c=>negaraDivAda.add(c.country+'|'+c.div));
   const grupSudah=new Set();
   Object.values(db.liga.clubs||{}).forEach(c=>{
     const kunci=c.country+'|'+c.div+'|'+c.group;
@@ -1094,27 +1107,6 @@ app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
         poin:Math.round(hn.poin*(pengali[c.div]||1)),menang:hn.menang,seri:hn.seri,kalah:hn.kalah,
         saya:false,npc:true});
     });
-  });
-  NEGARA_RANK.forEach((neg,country)=>{
-    for(let div=0;div<3;div++){
-      if(negaraDivAda.has(country+'|'+div)) continue;
-      for(let slot=0;slot<16;slot++){
-        const rnd=acakTetap('rank|'+country+'|'+div+'|'+slot);
-        const rating=Math.max(38,82-div*5+Math.floor(rnd()*9)-4);
-        const kuat=rnd();
-        const menang=Math.max(0,Math.round(pekanAcuan*(0.18+kuat*0.55)+(rnd()*2-1)));
-        const seri=Math.max(0,Math.round(pekanAcuan*(0.15+rnd()*0.2)));
-        const kalah=Math.max(0,Math.round(pekanAcuan)-menang-seri);
-        const poinMentah=menang*11+seri*3-kalah*4+Math.round(rnd()*30-15);
-        const kota=neg[1][slot]||neg[0];
-        const akhir=[' FC',' United',' City',' Rovers',' Athletic',''][slot%6];
-        const warna=WARNA_BOT[slot%WARNA_BOT.length];
-        hasil.push({clubName:kota+akhir,short:kota.slice(0,3).toUpperCase(),
-          manager:MGR_BOT[(slot*5+country)%MGR_BOT.length],country,negara:neg[0],div,rating,
-          c1:warna[0],c2:warna[1],poin:Math.round(poinMentah*pengali[div]),
-          menang,seri,kalah,saya:false,npc:true});
-      }
-    }
   });
   hasil.sort((x,y)=>y.poin-x.poin||y.menang-x.menang||y.rating-x.rating);
   const posisiSaya=hasil.findIndex(x=>x.saya)+1;
