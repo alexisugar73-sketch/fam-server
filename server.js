@@ -1055,27 +1055,73 @@ app.get('/api/ekonomi', cekToken, (req, res) => {
     sponsor: e.sponsor, facilities: e.facilities });
 });
 
-// ===== PERINGKAT KLUB DUNIA: menang +10, seri +3, kalah -5 =====
-// Lawan lebih kuat (beda rating >3): +15/+5/-2. Lawan lebih lemah: +6/0/-10.
+// ===== PERINGKAT KLUB DUNIA: manusia + NPC, divisi jadi pengali =====
+const NEGARA_RANK = [["Indonesia", ["Jakarta", "Surabaya", "Bandung", "Medan", "Semarang", "Makassar", "Palembang", "Yogyakarta", "Malang", "Solo", "Denpasar", "Balikpapan", "Pontianak", "Manado", "Padang", "Banjarmasin"]], ["Spanyol", ["Madrid", "Barcelona", "Valencia", "Sevilla", "Bilbao", "Zaragoza", "Málaga", "Murcia", "Palma", "Alicante", "Córdoba", "Valladolid", "Vigo", "Gijón", "Granada", "Oviedo"]], ["Inggris", ["London", "Manchester", "Liverpool", "Leeds", "Newcastle", "Sheffield", "Bristol", "Leicester", "Coventry", "Bradford", "Nottingham", "Hull", "Southampton", "Portsmouth", "Sunderland", "Middlesbrough"]], ["Italia", ["Roma", "Milano", "Napoli", "Torino", "Palermo", "Genova", "Bologna", "Firenze", "Bari", "Catania", "Venezia", "Verona", "Messina", "Padova", "Trieste", "Brescia"]], ["Jerman", ["Berlin", "Hamburg", "München", "Köln", "Frankfurt", "Stuttgart", "Düsseldorf", "Dortmund", "Essen", "Leipzig", "Bremen", "Dresden", "Hannover", "Nürnberg", "Duisburg", "Bochum"]], ["Prancis", ["Paris", "Marseille", "Lyon", "Toulouse", "Nice", "Nantes", "Montpellier", "Strasbourg", "Bordeaux", "Lille", "Rennes", "Reims", "Toulon", "Grenoble", "Dijon", "Angers"]], ["Portugal", ["Lisboa", "Porto", "Braga", "Coimbra", "Faro", "Aveiro", "Setúbal", "Évora", "Leiria", "Viseu", "Funchal", "Guimarães", "Santarém", "Beja", "Bragança", "Portalegre"]], ["Belanda", ["Amsterdam", "Rotterdam", "Utrecht", "Eindhoven", "Groningen", "Tilburg", "Almere", "Breda", "Nijmegen", "Apeldoorn", "Haarlem", "Arnhem", "Amersfoort", "Zwolle", "Leeuwarden", "Maastricht"]], ["Brasil", ["São Paulo", "Rio de Janeiro", "Belo Horizonte", "Porto Alegre", "Curitiba", "Salvador", "Fortaleza", "Recife", "Brasília", "Manaus", "Belém", "Goiânia", "Campinas", "Santos", "Florianópolis", "Vitória"]], ["Argentina", ["Buenos Aires", "Córdoba", "Rosario", "Mendoza", "La Plata", "Tucumán", "Mar del Plata", "Salta", "Santa Fe", "San Juan", "Resistencia", "Neuquén", "Bahía Blanca", "Posadas", "Paraná", "Formosa"]], ["Jepang", ["Tokyo", "Yokohama", "Osaka", "Nagoya", "Sapporo", "Fukuoka", "Kobe", "Kyoto", "Kawasaki", "Saitama", "Hiroshima", "Sendai", "Kitakyushu", "Chiba", "Sakai", "Niigata"]], ["Korea Selatan", ["Seoul", "Busan", "Incheon", "Daegu", "Daejeon", "Gwangju", "Suwon", "Ulsan", "Seongnam", "Jeju", "Pohang", "Jeonju", "Cheonan", "Ansan", "Anyang", "Goyang"]], ["Amerika Serikat", ["New York", "Los Angeles", "Chicago", "Houston", "Phoenix", "Philadelphia", "San Antonio", "San Diego", "Dallas", "Austin", "Jacksonville", "Columbus", "Charlotte", "Indianapolis", "San Francisco", "Seattle"]], ["Meksiko", ["Mexico City", "Guadalajara", "Monterrey", "Puebla", "Toluca", "Tijuana", "León", "Juárez", "Torreón", "Querétaro", "San Luis Potosí", "Mérida", "Aguascalientes", "Morelia", "Chihuahua", "Saltillo"]], ["Turki", ["Istanbul", "Ankara", "Izmir", "Bursa", "Antalya", "Adana", "Konya", "Gaziantep", "Mersin", "Kayseri", "Eskisehir", "Samsun", "Trabzon", "Diyarbakir", "Sakarya", "Denizli"]], ["Australia", ["Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide", "Gold Coast", "Canberra", "Newcastle", "Wollongong", "Geelong", "Hobart", "Darwin", "Cairns", "Toowoomba", "Ballarat", "Bendigo"]]];
 app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
-  const semua=Object.values(db.liga.clubs||{});
-  const hasil=semua.map(c=>{
-    const jadwal=jadwalGrup(c);
-    const peserta=pesertaGrup(c);
+  const pengali=[2.2,1.9,1.65,1.4,1.2,1.1,1];
+  const hitung=(peserta,semua,slot,rating)=>{
     let poin=0,menang=0,seri=0,kalah=0;
-    hasilSampaiSekarang(c).semua.filter(h=>h.kandang===c.slot||h.tandang===c.slot).forEach(h=>{
-      const lawan=peserta[h.kandang===c.slot?h.tandang:h.kandang];
-      const gf=h.kandang===c.slot?h.skor[0]:h.skor[1], ga=h.kandang===c.slot?h.skor[1]:h.skor[0];
-      const beda=(lawan.rating||0)-(c.rating||0);
+    semua.filter(h=>h.kandang===slot||h.tandang===slot).forEach(h=>{
+      const lawan=peserta[h.kandang===slot?h.tandang:h.kandang];
+      const gf=h.kandang===slot?h.skor[0]:h.skor[1], ga=h.kandang===slot?h.skor[1]:h.skor[0];
+      const beda=((lawan&&lawan.rating)||0)-(rating||0);
       if(gf>ga){menang++;poin+=beda>3?15:beda<-3?6:10;}
       else if(gf===ga){seri++;poin+=beda>3?5:beda<-3?0:3;}
       else{kalah++;poin+=beda>3?-2:beda<-3?-10:-5;}
     });
-    return {nama:c.nama,clubName:c.clubName,short:c.short,manager:c.manager,country:c.country,div:c.div,rating:c.rating,c1:c.c1,c2:c.c2,poin,menang,seri,kalah,saya:c.nama===req.nama};
+    return {poin,menang,seri,kalah};
+  };
+  const hasil=[]; let pekanAcuan=3;
+  const negaraDivAda=new Set();
+  Object.values(db.liga.clubs||{}).forEach(c=>negaraDivAda.add(c.country+'|'+c.div));
+  const grupSudah=new Set();
+  Object.values(db.liga.clubs||{}).forEach(c=>{
+    const kunci=c.country+'|'+c.div+'|'+c.group;
+    const peserta=pesertaGrup(c);
+    const semua=hasilSampaiSekarang(c).semua;
+    pekanAcuan=Math.max(pekanAcuan,Math.min(30,semua.length/8));
+    const h=hitung(peserta,semua,c.slot,c.rating);
+    hasil.push({nama:c.nama,clubName:c.clubName,short:c.short,manager:c.manager,country:c.country,
+      negara:(NEGARA_RANK[c.country]||[])[0]||'',div:c.div,rating:c.rating,c1:c.c1,c2:c.c2,
+      poin:Math.round(h.poin*(pengali[c.div]||1)),menang:h.menang,seri:h.seri,kalah:h.kalah,
+      saya:c.nama===req.nama,npc:false});
+    if(grupSudah.has(kunci))return; grupSudah.add(kunci);
+    peserta.forEach((p,slot)=>{
+      if(p.nama) return;
+      const hn=hitung(peserta,semua,slot,p.rating);
+      hasil.push({clubName:p.clubName,short:p.short,manager:p.manager,country:c.country,
+        negara:(NEGARA_RANK[c.country]||[])[0]||'',div:c.div,rating:p.rating,c1:p.c1,c2:p.c2,
+        poin:Math.round(hn.poin*(pengali[c.div]||1)),menang:hn.menang,seri:hn.seri,kalah:hn.kalah,
+        saya:false,npc:true});
+    });
   });
-  hasil.sort((a,b)=>b.poin-a.poin||b.menang-a.menang||b.rating-a.rating);
+  NEGARA_RANK.forEach((neg,country)=>{
+    for(let div=0;div<3;div++){
+      if(negaraDivAda.has(country+'|'+div)) continue;
+      for(let slot=0;slot<16;slot++){
+        const rnd=acakTetap('rank|'+country+'|'+div+'|'+slot);
+        const rating=Math.max(38,82-div*5+Math.floor(rnd()*9)-4);
+        const kuat=0.55+rnd()*0.45;
+        const menang=Math.round(pekanAcuan*(0.3+kuat*0.35));
+        const seri=Math.round(pekanAcuan*0.25);
+        const kalah=Math.max(0,Math.round(pekanAcuan)-menang-seri);
+        const poinMentah=menang*11+seri*3-kalah*4;
+        const kota=neg[1][slot]||neg[0];
+        const akhir=[' FC',' United',' City',' Rovers',' Athletic',''][slot%6];
+        const warna=WARNA_BOT[slot%WARNA_BOT.length];
+        hasil.push({clubName:kota+akhir,short:kota.slice(0,3).toUpperCase(),
+          manager:MGR_BOT[(slot*5+country)%MGR_BOT.length],country,negara:neg[0],div,rating,
+          c1:warna[0],c2:warna[1],poin:Math.round(poinMentah*pengali[div]),
+          menang,seri,kalah,saya:false,npc:true});
+      }
+    }
+  });
+  hasil.sort((x,y)=>y.poin-x.poin||y.menang-x.menang||y.rating-x.rating);
   const posisiSaya=hasil.findIndex(x=>x.saya)+1;
-  res.json({klub:hasil.slice(0,100),posisiSaya,total:hasil.length});
+  let tampil=hasil.slice(0,100);
+  if(posisiSaya>100) tampil=tampil.concat([Object.assign({peringkat:posisiSaya},hasil[posisiSaya-1])]);
+  tampil.forEach((k,i)=>{ if(!k.peringkat) k.peringkat=i+1; });
+  res.json({klub:tampil,posisiSaya,total:hasil.length});
 });
 
 // ===== KLAIM DIAMOND HARIAN FAME PASS: 1 musim 5/hari, 4 musim 7/hari =====
