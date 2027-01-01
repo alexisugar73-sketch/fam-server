@@ -650,20 +650,34 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
   simpan();
   res.json({ ok: true, group, slot });
 });
+const bersih = t => String(t || '').replace(/[<>"]/g, '');
+const publik = ({ nama, tactics, squad, ...c }) => ({ ...c, asli: !!nama, clubName: bersih(c.clubName), manager: bersih(c.manager), short: bersih(c.short) });
+function tabelGrup(peserta, semua) {
+  const t = peserta.map(c => ({ ...c, onlineBaru: !!(c.nama && Date.now() - (c.online || 0) < 5 * 60 * 1000),
+    main: 0, menang: 0, seri: 0, kalah: 0, gf: 0, ga: 0, poin: 0, form: [] }));
+  semua.forEach(h => [[t[h.kandang], h.skor[0], h.skor[1]], [t[h.tandang], h.skor[1], h.skor[0]]].forEach(([c, f, a]) => {
+    c.main++; c.gf += f; c.ga += a;
+    if (f > a) { c.menang++; c.poin += 3; } else if (f < a) c.kalah++; else { c.seri++; c.poin++; }
+    c.form = [...c.form, { week: h.pekan, gf: f, ga: a }].slice(-5);
+  }));
+  return t.sort((a, b) => b.poin - a.poin || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
+}
+// klasemen negara & divisi mana pun (hanya baca, tidak membuat jadwal baru)
+app.get('/api/liga/dunia', cekToken, (req, res) => {
+  const country = Number(req.query.country), div = Number(req.query.div);
+  if (!(Number.isInteger(country) && country >= 0 && country < 16 && Number.isInteger(div) && div >= 0 && div < 7)) return res.status(400).json({ error: 'Negara/divisi salah' });
+  const grup = [...new Set(Object.values(db.liga.clubs).filter(c => c.country === country && c.div === div).map(c => c.group))].sort((a, b) => a - b);
+  const group = grup.includes(Number(req.query.group)) ? Number(req.query.group) : (grup[0] || 0);
+  const saya = { country, div, group, nama: req.nama };
+  const jalan = !!db.liga.grupMulai[country + '|' + div + '|' + group];
+  const semua = jalan ? hasilSampaiSekarang(saya).semua : [];
+  res.json({ grup, group, clubs: tabelGrup(pesertaGrup(saya, jalan ? undefined : 1), semua).map(publik) });
+});
 app.get('/api/liga/klasemen', cekToken, (req, res) => {
   const saya = db.liga.clubs[req.nama];
   if (!saya) return res.json({ clubs: [], group: 0, kapasitas: KAPASITAS_GRUP });
   const { jadwal, semua } = hasilSampaiSekarang(saya);
-  const clubs = pesertaGrup(saya).map(c => ({ ...c, onlineBaru: !!(c.nama && Date.now() - (c.online || 0) < 5 * 60 * 1000),
-    main: 0, menang: 0, seri: 0, kalah: 0, gf: 0, ga: 0, poin: 0 }));
-  semua.forEach(h => {
-    const A = clubs[h.kandang], B = clubs[h.tandang];
-    A.main++; B.main++; A.gf += h.skor[0]; A.ga += h.skor[1]; B.gf += h.skor[1]; B.ga += h.skor[0];
-    if (h.skor[0] > h.skor[1]) { A.menang++; B.kalah++; A.poin += 3; }
-    else if (h.skor[0] < h.skor[1]) { B.menang++; A.kalah++; B.poin += 3; }
-    else { A.seri++; B.seri++; A.poin++; B.poin++; }
-  });
-  clubs.sort((a, b) => b.poin - a.poin || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
+  const clubs = tabelGrup(pesertaGrup(saya), semua);
   const berikut = jadwal.findIndex(t => t > Date.now());
   const peserta = pesertaGrup(saya);
   const lawanBerikut = berikut >= 0 ? peserta[lawanSlot(saya.slot, berikut + 1)] : null;
@@ -673,11 +687,12 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
     const h = hasilSaya.find(x => x.pekan === pekan);
     return { pekan, jam, lawan: peserta[lw].clubName, lawanAsli: !!peserta[lw].nama, kandang,
       skor: h ? (h.kandang === saya.slot ? h.skor : [h.skor[1], h.skor[0]]) : null }; });
-  res.json({ clubs, group: saya.group, kapasitas: KAPASITAS_GRUP, country: saya.country,
+  const aman = clubs.map(c => ({ ...publik(c), squad: c.squad, tactics: c.tactics }));
+  res.json({ clubs: aman, group: saya.group, kapasitas: KAPASITAS_GRUP, country: saya.country,
     div: saya.div, season: musimGrup(saya), pekan: Math.min(30, jadwal.filter(t => t <= Date.now()).length + 1), slotSaya: saya.slot,
     tandingBerikut: berikut >= 0 ? { pekan: berikut + 1, jam: jadwal[berikut],
       lawan: lawanBerikut.clubName, lawanAsli: !!lawanBerikut.nama,
-      kandang: (berikut + 1) % 2 === 1 } : null,
+      kandang: jadwalSaya[berikut].kandang } : null,
     hasilTerakhir: hasilSaya.length ? hasilSaya[hasilSaya.length - 1] : null, jadwalSaya });
 });
 const HADIAH_MUSIM = [8000000,5000000,3000000,1500000,900000,550000,350000];
