@@ -668,12 +668,17 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
   const peserta = pesertaGrup(saya);
   const lawanBerikut = berikut >= 0 ? peserta[lawanSlot(saya.slot, berikut + 1)] : null;
   const hasilSaya = semua.filter(h => h.kandang === saya.slot || h.tandang === saya.slot);
+  const jadwalSaya = jadwal.map((jam, i) => { const pekan = i + 1; const lw = lawanSlot(saya.slot, pekan);
+    const kandang = pekan % 2 === 1 ? saya.slot < lw : saya.slot > lw;
+    const h = hasilSaya.find(x => x.pekan === pekan);
+    return { pekan, jam, lawan: peserta[lw].clubName, lawanAsli: !!peserta[lw].nama, kandang,
+      skor: h ? (h.kandang === saya.slot ? h.skor : [h.skor[1], h.skor[0]]) : null }; });
   res.json({ clubs, group: saya.group, kapasitas: KAPASITAS_GRUP, country: saya.country,
     div: saya.div, season: musimGrup(saya), pekan: Math.min(30, jadwal.filter(t => t <= Date.now()).length + 1), slotSaya: saya.slot,
     tandingBerikut: berikut >= 0 ? { pekan: berikut + 1, jam: jadwal[berikut],
       lawan: lawanBerikut.clubName, lawanAsli: !!lawanBerikut.nama,
       kandang: (berikut + 1) % 2 === 1 } : null,
-    hasilTerakhir: hasilSaya.length ? hasilSaya[hasilSaya.length - 1] : null });
+    hasilTerakhir: hasilSaya.length ? hasilSaya[hasilSaya.length - 1] : null, jadwalSaya });
 });
 const HADIAH_MUSIM = [8000000,5000000,3000000,1500000,900000,550000,350000];
 app.post('/api/liga/hadiah-musim', cekToken, (req, res) => {
