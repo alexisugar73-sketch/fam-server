@@ -614,6 +614,33 @@ function hasilPekan(saya,pekan,musim){
   }
   db.liga.hasil[kunci]=hasil;simpan();return hasil;
 }
+function pilihPemain(skuad,rnd,untukAssist){
+  const pool=(skuad||[]).filter(p=>p&&p.name);
+  if(!pool.length)return null;
+  const bobot=p=>{const d=String(p.posDetail||p.pos||'').toUpperCase();
+    if(untukAssist)return /CAM|CM|LW|RW/.test(d)?8:/LM|RM|CDM/.test(d)?4:/ST|FW/.test(d)?3:1;
+    return /ST|FW/.test(d)?12:/LW|RW/.test(d)?8:/CAM/.test(d)?5:/CM|LM|RM/.test(d)?3:/GK/.test(d)?0.1:1;};
+  let total=0;const w=pool.map(p=>{const x=bobot(p)*(0.6+(Number(p.rat)||50)/60);total+=x;return x});
+  let r=rnd()*total;
+  for(let i=0;i<pool.length;i++){r-=w[i];if(r<=0)return pool[i]}
+  return pool[pool.length-1];
+}
+function detailGol(saya,h,peserta){
+  if(h.pencetak)return h.pencetak;
+  const musim=musimGrup(saya);
+  const rnd=acakTetap(saya.country+'|'+saya.div+'|'+saya.group+'|'+musim+'|gol|'+h.pekan+'|'+h.kandang+'v'+h.tandang);
+  const out=[];
+  [[h.kandang,h.skor[0]],[h.tandang,h.skor[1]]].forEach(([slot,jml])=>{
+    const klub=peserta[slot];if(!klub)return;
+    const skuad=(klub.squad||[]).filter(p=>p&&p.starter).length>=7?(klub.squad||[]).filter(p=>p&&p.starter):(klub.squad||[]).slice(0,11);
+    for(let i=0;i<jml;i++){
+      const g=pilihPemain(skuad,rnd,false);if(!g)continue;
+      let a=null;if(rnd()<0.75){for(let t=0;t<4&&(!a||a.name===g.name);t++)a=pilihPemain(skuad,rnd,true);if(a&&a.name===g.name)a=null}
+      out.push({slot,klub:klub.clubName,pencetak:g.name,pos:g.posDetail||g.pos||'',assist:a?a.name:null,assistPos:a?(a.posDetail||a.pos||''):null});
+    }
+  });
+  return out;
+}
 function hasilSampaiSekarang(saya){
   const jadwal=jadwalGrup(saya),semua=[];
   jadwal.forEach((t,i)=>{if(t<=Date.now())semua.push(...hasilPekan(saya,i+1));});
@@ -711,6 +738,23 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
       lawan: lawanBerikut.clubName, lawanAsli: !!lawanBerikut.nama,
       kandang: jadwalSaya[berikut].kandang } : null,
     hasilTerakhir: hasilSaya.length ? hasilSaya[hasilSaya.length - 1] : null, jadwalSaya });
+});
+app.get('/api/liga/statistik', cekToken, (req, res) => {
+  const saya = db.liga.clubs[req.nama];
+  if (!saya) return res.json({ skor: [], assist: [] });
+  const { semua } = hasilSampaiSekarang(saya);
+  const peserta = pesertaGrup(saya);
+  const gol = {}, ast = {};
+  semua.forEach(h => detailGol(saya, h, peserta).forEach(d => {
+    const k = d.pencetak + '|' + d.klub;
+    if (!gol[k]) gol[k] = { nama: d.pencetak, klub: d.klub, pos: d.pos, jumlah: 0 };
+    gol[k].jumlah++;
+    if (d.assist) { const k2 = d.assist + '|' + d.klub;
+      if (!ast[k2]) ast[k2] = { nama: d.assist, klub: d.klub, pos: d.assistPos, jumlah: 0 };
+      ast[k2].jumlah++; }
+  }));
+  const urut = o => Object.values(o).sort((a,b)=>b.jumlah-a.jumlah||a.nama.localeCompare(b.nama)).slice(0,20);
+  res.json({ skor: urut(gol), assist: urut(ast), country: saya.country, div: saya.div, group: saya.group, season: musimGrup(saya) });
 });
 const HADIAH_MUSIM = [8000000,5000000,3000000,1500000,900000,550000,350000];
 app.post('/api/liga/hadiah-musim', cekToken, (req, res) => {
