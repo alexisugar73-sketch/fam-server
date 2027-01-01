@@ -1005,7 +1005,7 @@ app.get('/api/lelang/daftar', cekToken, (req, res) => {
     id: l.id, penjual: (db.users[l.dari].save || {}).manager || l.dari,
     klub: (db.users[l.dari].save || {}).clubName || '', pemain: l.snapshot,
     ref: (c => c ? [c.country, c.div, c.group, c.slot].join('|') : '')(db.liga.clubs[l.dari]),
-    tawaran: l.tawaran, penawarSaya: l.penawar === req.nama, punyaSaya: l.dari === req.nama,
+    tawaran: l.tawaran, penawarSaya: l.penawar === req.nama, punyaSaya: l.dari === req.nama, adaPenawar: !!l.penawar,
     berakhir: l.berakhir }));
   res.json({ daftar });
 });
@@ -1027,6 +1027,13 @@ app.post('/api/lelang/buat', cekToken, (req, res) => {
     snapshot: { id: p.id, name: p.name, rat: p.rat, pos: p.pos, age: p.age, val: nilaiPemain(p) },
     tawaran: harga, penawar: null, berakhir: Date.now() + jam * 3600000, status: 'jalan' });
   simpan(); res.json({ ok: true, pesan: p.name + ' masuk lelang pemain asli.' });
+});
+app.post('/api/lelang/batal', cekToken, (req, res) => {
+  selesaikanLelang();
+  const l = db.lelang.find(x => x.id === (req.body || {}).id && x.status === 'jalan' && x.dari === req.nama);
+  if (!l) return res.json({ ok: false, pesan: 'Lelang tidak ditemukan.' });
+  if (l.penawar) return res.json({ ok: false, pesan: 'Sudah ada penawar, tidak bisa dibatalkan.' });
+  l.status = 'batal'; simpan(); res.json({ ok: true, pesan: 'Lelang dibatalkan. Pemain tetap di skuadmu.' });
 });
 app.post('/api/lelang/tawar', cekToken, (req, res) => {
   selesaikanLelang();
