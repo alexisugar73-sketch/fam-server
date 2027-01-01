@@ -673,6 +673,23 @@ app.get('/api/liga/dunia', cekToken, (req, res) => {
   const semua = jalan ? hasilSampaiSekarang(saya).semua : [];
   res.json({ grup, group, clubs: tabelGrup(pesertaGrup(saya, jalan ? undefined : 1), semua).map(publik) });
 });
+// profil + skuad klub mana pun
+app.get('/api/liga/klub', cekToken, (req, res) => {
+  const [country, div, group, slot] = ['country', 'div', 'group', 'slot'].map(k => Number(req.query[k]));
+  if (![country, div, group, slot].every(Number.isInteger) || country < 0 || country > 15 || div < 0 || div > 6 || group < 0 || group > 999 || slot < 0 || slot > 15) return res.status(400).json({ error: 'Klub tidak valid' });
+  const saya = { country, div, group, nama: req.nama };
+  const jalan = !!db.liga.grupMulai[country + '|' + div + '|' + group];
+  const c = tabelGrup(pesertaGrup(saya, jalan ? undefined : 1), jalan ? hasilSampaiSekarang(saya).semua : []).find(x => x.slot === slot);
+  let squad;
+  if (c.nama) squad = (c.squad || []).filter(Boolean).map(p => ({ name: bersih(p.name), pos: bersih(p.pos), age: p.age, rat: p.rat, val: p.val }));
+  else {
+    const rnd = acakTetap('skuad|' + country + '|' + div + '|' + group + '|' + slot), nm = MGR_NEGARA[country] || MGR_NEGARA[0];
+    const ambil = () => nm[Math.floor(rnd() * nm.length)].split(' ');
+    squad = ['GK','GK','RB','CB','CB','CB','LB','CDM','CM','CM','CAM','RW','LW','ST','ST','ST'].map(pos => ({
+      name: ambil()[0] + ' ' + ambil().slice(-1)[0], pos, age: 18 + Math.floor(rnd() * 16), rat: Math.max(30, Math.min(99, c.rating + Math.floor(rnd() * 9) - 4)) }));
+  }
+  res.json({ ...publik(c), squad });
+});
 app.get('/api/liga/klasemen', cekToken, (req, res) => {
   const saya = db.liga.clubs[req.nama];
   if (!saya) return res.json({ clubs: [], group: 0, kapasitas: KAPASITAS_GRUP });
@@ -987,6 +1004,7 @@ app.get('/api/lelang/daftar', cekToken, (req, res) => {
   const daftar = db.lelang.filter(l => l.status === 'jalan' && db.users[l.dari]).map(l => ({
     id: l.id, penjual: (db.users[l.dari].save || {}).manager || l.dari,
     klub: (db.users[l.dari].save || {}).clubName || '', pemain: l.snapshot,
+    ref: (c => c ? [c.country, c.div, c.group, c.slot].join('|') : '')(db.liga.clubs[l.dari]),
     tawaran: l.tawaran, penawarSaya: l.penawar === req.nama, punyaSaya: l.dari === req.nama,
     berakhir: l.berakhir }));
   res.json({ daftar });
