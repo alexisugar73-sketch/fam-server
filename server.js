@@ -775,6 +775,56 @@ app.post('/api/barter/buat', cekToken, (req, res) => {
     pemainSayaId: b.pemainSayaId, pemainDiaId: b.pemainDiaId, coin: coinBuat, status: 'menunggu', waktu: Date.now() });
   simpan(); res.json({ ok: true, pesan: 'Tawaran barter terkirim, tunggu dijawab.' });
 });
+// ===== AGEN BEBAS: transaksi dijalankan server, biaya rekrut 40% nilai transfer =====
+function nilaiTransfer(rat, age, pot) {
+  const z = Math.max(0, pot - rat);
+  const u = age <= 18 ? 0.45 : age <= 21 ? 0.38 : age <= 24 ? 0.25 : age <= 29 ? 0.1 : 0.03;
+  const H = Math.max(33, Math.min(99, rat + z * u));
+  let Z = 14000 * Math.pow(1.148, H - 33);
+  if (age <= 21) Z *= 1.15; else if (age <= 25) Z *= 1.05;
+  else if (age >= 33) Z *= 0.5; else if (age >= 30) Z *= 0.72;
+  return Math.max(10000, Math.round(Math.min(Z, 65000000) / 10000) * 10000);
+}
+app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save || !Array.isArray(u.save.squad)) return res.json({ ok: false, pesan: 'Save klub belum ada di server. Main sebentar lalu coba lagi.' });
+  const b = req.body || {}, p = b.pemain || {};
+  const rat = Math.floor(angka(p.rat)), age = Math.floor(angka(p.age)), pot = Math.floor(angka(p.pot));
+  if (!p.id || !p.name || !(rat >= 30 && rat <= 85) || !(age >= 14 && age <= 45) || !(pot >= rat && pot <= 90))
+    return res.json({ ok: false, pesan: 'Data pemain agen bebas tidak valid.' });
+  if ((u.save.squad || []).filter(x => x && !x.loanOut).length >= 25)
+    return res.json({ ok: false, pesan: 'Skuad penuh (25). Jual pemain dulu.' });
+  u.agenBebasDiambil = u.agenBebasDiambil || [];
+  if (u.agenBebasDiambil.includes(String(p.id)) ||
+      (u.save.squad || []).some(x => x && (String(x.id) === String(p.id) || String(x.originId) === String(p.id))))
+    return res.json({ ok: false, pesan: 'Pemain ini sudah kamu rekrut.' });
+  const musim = Math.min(4, Math.max(2, Math.floor(angka(b.musim, 2))));
+  const val = nilaiTransfer(rat, age, pot);
+  const wagePekan = Math.max(500, Math.round(val * 0.0035 / 500) * 500);
+  const minta = wagePekan * 30;
+  const syarat = Math.round(minta * (musim >= 4 ? 0.94 : musim === 3 ? 0.97 : 1));
+  const gajiMusim = Math.floor(angka(b.gajiMusim));
+  if (gajiMusim < syarat)
+    return res.json({ ok: false, pesan: p.name + ' minta gaji minimal ' + syarat.toLocaleString('id-ID') + '/musim untuk kontrak ' + musim + ' musim.' });
+  const biaya = Math.max(10000, Math.round(val * 0.4 / 10000) * 10000);
+  const total = biaya + gajiMusim;
+  if ((u.sah.coins || 0) < total)
+    return res.json({ ok: false, pesan: 'Coin tidak cukup. Bayar sekarang ' + total.toLocaleString('id-ID') + ' (biaya rekrut + gaji musim ini).' });
+  const pemain = { ...p, id: 'p-' + Date.now(), originId: String(p.id), rat, age, pot, val,
+    wage: Math.max(500, Math.round(gajiMusim / 30 / 500) * 500), contract: musim, starter: false,
+    noTransferUntil: Date.now() + 7 * 86400000,
+    joinedSeason: u.save.season || 1, joinedWeek: Math.min(u.save.week || 1, 22), clubApps: 0, apps: 0 };
+  u.save.squad.push(pemain);
+  if (Array.isArray(u.save.teamBFreeAgents)) u.save.teamBFreeAgents = u.save.teamBFreeAgents.filter(x => String(x.id) !== String(p.id));
+  u.masukNo = (u.masukNo || 0) + 1;
+  u.masuk = [...(u.masuk || []), { no: u.masukNo, pemain }].slice(-100);
+  if (u.validasi && u.validasi.pemain) u.validasi.pemain[pemain.id] = { rat, pot, sejak: 0, ratDasar: rat };
+  u.agenBebasDiambil.push(String(p.id)); u.agenBebasDiambil = u.agenBebasDiambil.slice(-200);
+  kredit(u, 0, 0, 0, -total);
+  simpan();
+  res.json({ ok: true, pesan: p.name + ' resmi bergabung! Biaya rekrut ' + biaya.toLocaleString('id-ID') +
+    ' + gaji musim ini ' + gajiMusim.toLocaleString('id-ID') + ' sudah dipotong server. Kontrak ' + musim + ' musim.' });
+});
 app.post('/api/barter/jawab', cekToken, (req, res) => {
   const b = req.body || {};
   const t = db.barter.find(x => x.id === b.id && x.ke === req.nama && x.status === 'menunggu');
