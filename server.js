@@ -737,12 +737,68 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
     return { pekan, jam, lawan: peserta[lw].clubName, lawanAsli: !!peserta[lw].nama, kandang,
       skor: h ? (h.kandang === saya.slot ? h.skor : [h.skor[1], h.skor[0]]) : null }; });
   const aman = clubs.map(c => ({ ...publik(c), squad: c.squad, tactics: c.tactics }));
+  // Pratinjau laga berikutnya, semua dari data server.
+  let pratinjau = null;
+  if (berikut >= 0) {
+    const pekanB = berikut + 1, slotL = lawanSlot(saya.slot, pekanB);
+    const info = (slot) => {
+      const c = peserta[slot], pos = clubs.findIndex(x => x.slot === slot) + 1;
+      const sq = (c.squad && c.squad.length) ? c.squad : skuadBot(saya, slot, c.rating || 50);
+      const rata = (arr) => arr.length ? Math.round(arr.reduce((x,p)=>x+(Number(p.rat)||50),0)/arr.length) : (c.rating||50);
+      const lini = (re) => rata(sq.filter(p => re.test(String(p.posDetail||p.pos||'').toUpperCase())));
+      const gayaList = ['Penguasaan bola','Pressing tinggi','Serangan balik','Sayap lebar','Bertahan rapat'];
+      const gaya = (c.tactics && c.tactics.style) || gayaList[Math.floor(acakTetap('gaya|'+saya.country+'|'+saya.div+'|'+saya.group+'|'+slot)()*gayaList.length)];
+      const formC = (clubs.find(x => x.slot === slot) || {}).form || [];
+      return { clubName: c.clubName, short: c.short, posisi: pos, rating: c.rating || rata(sq),
+        serangan: lini(/ST|LW|RW|FW/), tengah: lini(/CDM|CM|CAM|LM|RM|MF/), pertahanan: lini(/GK|CB|RB|LB|DF/),
+        gaya, form: formC.map(f => f.gf > f.ga ? 'M' : f.gf < f.ga ? 'K' : 'S') };
+    };
+    const rndW = acakTetap('wasit|' + saya.country + '|' + saya.div + '|' + saya.group + '|' + pekanB + '|' + Math.min(saya.slot,slotL) + '-' + Math.max(saya.slot,slotL));
+    const nmW = MGR_NEGARA[saya.country] || MGR_NEGARA[0];
+    const wasit = { nama: nmW[Math.floor(rndW()*nmW.length)],
+      ketegasan: ['Longgar','Normal','Tegas','Sangat tegas'][Math.floor(rndW()*4)],
+      level: ['Level daerah','Level nasional','Level nasional','Level internasional'][Math.floor(rndW()*4)] };
+    let rM=0,rS=0,rK=0;
+    semua.forEach(h => { if ([h.kandang,h.tandang].includes(saya.slot) && [h.kandang,h.tandang].includes(slotL)) {
+      const gf = h.kandang===saya.slot?h.skor[0]:h.skor[1], ga = h.kandang===saya.slot?h.skor[1]:h.skor[0];
+      if (gf>ga)rM++; else if (gf<ga)rK++; else rS++; } });
+    const kunciIntip = musimGrup(saya) + '|' + pekanB;
+    const intipSaya = (saya.intip && saya.intip.kunci === kunciIntip) ? saya.intip : {};
+    const klubLawan = peserta[slotL];
+    const intipLawan = (klubLawan.intip && klubLawan.intip.kunci === kunciIntip) ? klubLawan.intip : {};
+    const infoSaya = info(saya.slot), infoLawan = info(slotL);
+    infoSaya.formasi = saya.formation || '4-3-3';
+    if (intipSaya.laporan && !intipLawan.tabir) infoLawan.formasi = klubLawan.formation || '4-3-3';
+    else { infoLawan.gaya = 'Belum terlihat'; infoLawan.formasi = null; }
+    const uSaya = db.users[req.nama];
+    pratinjau = { pekan: pekanB, jam: jadwal[berikut], kandang: jadwalSaya[berikut].kandang,
+      saya: infoSaya, lawan: infoLawan, wasit, rekor: { menang:rM, seri:rS, kalah:rK },
+      intip: { laporan: !!intipSaya.laporan, tabir: !!intipSaya.tabir, tabirLawan: !!intipLawan.tabir,
+        harga: 5, saldo: uSaya ? akun(uSaya).sah.gems : 0 } };
+  }
   res.json({ clubs: aman, group: saya.group, kapasitas: KAPASITAS_GRUP, country: saya.country,
     div: saya.div, season: musimGrup(saya), pekan: Math.min(30, jadwal.filter(t => t <= Date.now()).length + 1), slotSaya: saya.slot,
     tandingBerikut: berikut >= 0 ? { pekan: berikut + 1, jam: jadwal[berikut],
       lawan: lawanBerikut.clubName, lawanAsli: !!lawanBerikut.nama,
       kandang: jadwalSaya[berikut].kandang } : null,
-    hasilTerakhir: hasilSaya.length ? { ...hasilSaya[hasilSaya.length - 1], pencetak: detailGol(saya, hasilSaya[hasilSaya.length - 1], peserta) } : null, jadwalSaya });
+    hasilTerakhir: hasilSaya.length ? { ...hasilSaya[hasilSaya.length - 1], pencetak: detailGol(saya, hasilSaya[hasilSaya.length - 1], peserta) } : null, jadwalSaya, pratinjau });
+});
+app.post('/api/liga/intip', cekToken, (req, res) => {
+  const jenis = req.body && req.body.jenis;
+  if (!['laporan','tabir'].includes(jenis)) return res.status(400).json({ error: 'Jenis tidak dikenal' });
+  const saya = db.liga.clubs[req.nama], u = db.users[req.nama];
+  if (!saya || !u) return res.status(400).json({ error: 'Klub belum terdaftar di liga' });
+  const { jadwal } = hasilSampaiSekarang(saya);
+  const berikut = jadwal.findIndex(t => t > Date.now());
+  if (berikut < 0) return res.status(400).json({ error: 'Musim sudah selesai' });
+  const kunci = musimGrup(saya) + '|' + (berikut + 1);
+  if (!saya.intip || saya.intip.kunci !== kunci) saya.intip = { kunci };
+  if (saya.intip[jenis]) return res.json({ ok: true, sudah: true, saldo: akun(u).sah.gems });
+  if (akun(u).sah.gems < 5) return res.status(400).json({ error: 'Diamond tidak cukup. Butuh 5, saldomu ' + akun(u).sah.gems });
+  kredit(u, -5);
+  saya.intip[jenis] = true;
+  simpan();
+  res.json({ ok: true, saldo: akun(u).sah.gems });
 });
 app.get('/api/liga/statistik', cekToken, (req, res) => {
   const saya = db.liga.clubs[req.nama];
