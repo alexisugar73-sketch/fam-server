@@ -1111,15 +1111,19 @@ function grupUntuk(country, div, nama) {
 }
 function kunciGrup(c) { return c.country + '|' + c.div + '|' + c.group + '|' + musimGrup(c); }
 function awalGrup(c) {
-  const dasar = c.country + '|' + c.div + '|' + c.group;
-  if (!db.liga.grupMulai[dasar]) {
-    // migrasi data lama: kunci lama ada musimnya di belakang, ambil yang paling awal
-    const lama = Object.keys(db.liga.grupMulai).filter(k => k.startsWith(dasar + '|')).map(k => db.liga.grupMulai[k]).filter(Boolean);
-    const t = lama.length ? Math.min(...lama) : Date.now();
-    const d = new Date(t); d.setHours(0, 0, 0, 0); if (!lama.length) d.setDate(d.getDate() + 1); // grup baru: pekan 1 mulai besok, klasemen 0 semua
-    db.liga.grupMulai[dasar] = d.getTime(); simpan();
+  // SEMUA grup 16 negara x 7 divisi jalan bareng dari jam mulai yang sama,
+  // bukan menunggu ada pemain di grup itu. Jam global diambil dari grup
+  // paling awal yang sudah jalan, jadi musim yang sedang berjalan tidak reset.
+  if (!db.liga.mulaiGlobal) {
+    const ada = Object.values(db.liga.grupMulai || {}).filter(Boolean);
+    if (ada.length) db.liga.mulaiGlobal = Math.min(...ada);
+    else {
+      const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 1);
+      db.liga.mulaiGlobal = d.getTime();
+    }
+    simpan();
   }
-  return db.liga.grupMulai[dasar];
+  return db.liga.mulaiGlobal;
 }
 function musimGrup(c) {
   const lewat = Date.now() - awalGrup(c);
@@ -1223,7 +1227,7 @@ function hasilPekan(saya,pekan,musim){
     hasil.push({pekan,kandang,tandang,skor:[gol(ka.serang,kb.bertahan,0.25),gol(kb.serang,ka.bertahan,0)],
       namaKandang:A.clubName,namaTandang:B.clubName});
   }
-  db.liga.hasil[kunci]=hasil;simpan();return hasil;
+  db.liga.hasil[kunci]=hasil;return hasil; // deterministik dari seed, ikut tersimpan di simpan berikutnya
 }
 function skuadBot(saya,slot,rating){
   const rnd = acakTetap('skuad|' + saya.country + '|' + saya.div + '|' + saya.group + '|' + slot);
@@ -1320,17 +1324,15 @@ app.get('/api/liga/dunia', cekToken, (req, res) => {
   const grup = [...new Set(Object.values(db.liga.clubs).filter(c => c.country === country && c.div === div).map(c => c.group))].sort((a, b) => a - b);
   const group = grup.includes(Number(req.query.group)) ? Number(req.query.group) : (grup[0] || 0);
   const saya = { country, div, group, nama: req.nama };
-  const jalan = !!db.liga.grupMulai[country + '|' + div + '|' + group];
-  const semua = jalan ? hasilSampaiSekarang(saya).semua : [];
-  res.json({ grup, group, clubs: tabelGrup(pesertaGrup(saya, jalan ? undefined : 1), semua).map(publik) });
+  const semua = hasilSampaiSekarang(saya).semua;
+  res.json({ grup, group, clubs: tabelGrup(pesertaGrup(saya), semua).map(publik) });
 });
 // profil + skuad klub mana pun
 app.get('/api/liga/klub', cekToken, (req, res) => {
   const [country, div, group, slot] = ['country', 'div', 'group', 'slot'].map(k => Number(req.query[k]));
   if (![country, div, group, slot].every(Number.isInteger) || country < 0 || country > 15 || div < 0 || div > 6 || group < 0 || group > 999 || slot < 0 || slot > 15) return res.status(400).json({ error: 'Klub tidak valid' });
   const saya = { country, div, group, nama: req.nama };
-  const jalan = !!db.liga.grupMulai[country + '|' + div + '|' + group];
-  const c = tabelGrup(pesertaGrup(saya, jalan ? undefined : 1), jalan ? hasilSampaiSekarang(saya).semua : []).find(x => x.slot === slot);
+  const c = tabelGrup(pesertaGrup(saya), hasilSampaiSekarang(saya).semua).find(x => x.slot === slot);
   let squad;
   if (c.nama) squad = (c.squad || []).filter(Boolean).map(p => ({ name: bersih(p.name), pos: bersih(p.pos), age: p.age, rat: p.rat, val: p.val }));
   else {
@@ -1917,6 +1919,7 @@ app.get('/api/ekonomi', cekToken, (req, res) => {
 
 // ===== PERINGKAT KLUB DUNIA: manusia + NPC, divisi jadi pengali =====
 const NEGARA_RANK = [["Indonesia", ["Jakarta", "Surabaya", "Bandung", "Medan", "Semarang", "Makassar", "Palembang", "Yogyakarta", "Malang", "Solo", "Denpasar", "Balikpapan", "Pontianak", "Manado", "Padang", "Banjarmasin"]], ["Spanyol", ["Madrid", "Barcelona", "Valencia", "Sevilla", "Bilbao", "Zaragoza", "Málaga", "Murcia", "Palma", "Alicante", "Córdoba", "Valladolid", "Vigo", "Gijón", "Granada", "Oviedo"]], ["Inggris", ["London", "Manchester", "Liverpool", "Leeds", "Newcastle", "Sheffield", "Bristol", "Leicester", "Coventry", "Bradford", "Nottingham", "Hull", "Southampton", "Portsmouth", "Sunderland", "Middlesbrough"]], ["Italia", ["Roma", "Milano", "Napoli", "Torino", "Palermo", "Genova", "Bologna", "Firenze", "Bari", "Catania", "Venezia", "Verona", "Messina", "Padova", "Trieste", "Brescia"]], ["Jerman", ["Berlin", "Hamburg", "München", "Köln", "Frankfurt", "Stuttgart", "Düsseldorf", "Dortmund", "Essen", "Leipzig", "Bremen", "Dresden", "Hannover", "Nürnberg", "Duisburg", "Bochum"]], ["Prancis", ["Paris", "Marseille", "Lyon", "Toulouse", "Nice", "Nantes", "Montpellier", "Strasbourg", "Bordeaux", "Lille", "Rennes", "Reims", "Toulon", "Grenoble", "Dijon", "Angers"]], ["Portugal", ["Lisboa", "Porto", "Braga", "Coimbra", "Faro", "Aveiro", "Setúbal", "Évora", "Leiria", "Viseu", "Funchal", "Guimarães", "Santarém", "Beja", "Bragança", "Portalegre"]], ["Belanda", ["Amsterdam", "Rotterdam", "Utrecht", "Eindhoven", "Groningen", "Tilburg", "Almere", "Breda", "Nijmegen", "Apeldoorn", "Haarlem", "Arnhem", "Amersfoort", "Zwolle", "Leeuwarden", "Maastricht"]], ["Brasil", ["São Paulo", "Rio de Janeiro", "Belo Horizonte", "Porto Alegre", "Curitiba", "Salvador", "Fortaleza", "Recife", "Brasília", "Manaus", "Belém", "Goiânia", "Campinas", "Santos", "Florianópolis", "Vitória"]], ["Argentina", ["Buenos Aires", "Córdoba", "Rosario", "Mendoza", "La Plata", "Tucumán", "Mar del Plata", "Salta", "Santa Fe", "San Juan", "Resistencia", "Neuquén", "Bahía Blanca", "Posadas", "Paraná", "Formosa"]], ["Jepang", ["Tokyo", "Yokohama", "Osaka", "Nagoya", "Sapporo", "Fukuoka", "Kobe", "Kyoto", "Kawasaki", "Saitama", "Hiroshima", "Sendai", "Kitakyushu", "Chiba", "Sakai", "Niigata"]], ["Korea Selatan", ["Seoul", "Busan", "Incheon", "Daegu", "Daejeon", "Gwangju", "Suwon", "Ulsan", "Seongnam", "Jeju", "Pohang", "Jeonju", "Cheonan", "Ansan", "Anyang", "Goyang"]], ["Amerika Serikat", ["New York", "Los Angeles", "Chicago", "Houston", "Phoenix", "Philadelphia", "San Antonio", "San Diego", "Dallas", "Austin", "Jacksonville", "Columbus", "Charlotte", "Indianapolis", "San Francisco", "Seattle"]], ["Meksiko", ["Mexico City", "Guadalajara", "Monterrey", "Puebla", "Toluca", "Tijuana", "León", "Juárez", "Torreón", "Querétaro", "San Luis Potosí", "Mérida", "Aguascalientes", "Morelia", "Chihuahua", "Saltillo"]], ["Turki", ["Istanbul", "Ankara", "Izmir", "Bursa", "Antalya", "Adana", "Konya", "Gaziantep", "Mersin", "Kayseri", "Eskisehir", "Samsun", "Trabzon", "Diyarbakir", "Sakarya", "Denizli"]], ["Australia", ["Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide", "Gold Coast", "Canberra", "Newcastle", "Wollongong", "Geelong", "Hobart", "Darwin", "Cairns", "Toowoomba", "Ballarat", "Bendigo"]]];
+let peringkatCache=null;
 app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
   const pengali=[2.2,1.9,1.65,1.4,1.2,1.1,1];
   const hitung=(peserta,semua,slot,rating)=>{
@@ -1931,29 +1934,36 @@ app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
     });
     return {poin,menang,seri,kalah};
   };
+  if(peringkatCache && Date.now()-peringkatCache.waktu<10*60*1000){
+    const hasil=peringkatCache.hasil.map(k=>({...k,saya:k.nama===req.nama}));
+    const posisiSaya=hasil.findIndex(x=>x.saya)+1;
+    let tampil=hasil.slice(0,100);
+    if(posisiSaya>100) tampil=tampil.concat([Object.assign({peringkat:posisiSaya},hasil[posisiSaya-1])]);
+    tampil.forEach((k,i)=>{ if(!k.peringkat) k.peringkat=i+1; });
+    return res.json({klub:tampil,posisiSaya,total:hasil.length});
+  }
   const hasil=[]; let pekanAcuan=3;
-  const grupSudah=new Set();
+  // semua 16 negara x 7 divisi ikut, bukan cuma grup yang ada pemainnya
+  const daftarGrup=new Map();
+  for(let country=0;country<16;country++)for(let div=0;div<7;div++)
+    daftarGrup.set(country+'|'+div+'|0',{country,div,group:0});
   Object.values(db.liga.clubs||{}).forEach(c=>{
-    const kunci=c.country+'|'+c.div+'|'+c.group;
-    const peserta=pesertaGrup(c);
-    const semua=hasilSampaiSekarang(c).semua;
-    if(c.nama===req.nama) pekanAcuan=Math.max(3,Math.min(30,semua.length/8));
-    const h=hitung(peserta,semua,c.slot,c.rating);
-    hasil.push({nama:c.nama,clubName:c.clubName,short:c.short,manager:c.manager,country:c.country,
-      negara:(NEGARA_RANK[c.country]||[])[0]||'',div:c.div,rating:c.rating,c1:c.c1,c2:c.c2,
-      poin:Math.round(h.poin*(pengali[c.div]||1)),menang:h.menang,seri:h.seri,kalah:h.kalah,
-      saya:c.nama===req.nama,npc:false});
-    if(grupSudah.has(kunci))return; grupSudah.add(kunci);
+    daftarGrup.set(c.country+'|'+c.div+'|'+c.group,{country:c.country,div:c.div,group:c.group});
+  });
+  daftarGrup.forEach(g=>{
+    const peserta=pesertaGrup(g);
+    const semua=hasilSampaiSekarang(g).semua;
     peserta.forEach((p,slot)=>{
-      if(p.nama) return;
-      const hn=hitung(peserta,semua,slot,p.rating);
-      hasil.push({clubName:p.clubName,short:p.short,manager:p.manager,country:c.country,
-        negara:(NEGARA_RANK[c.country]||[])[0]||'',div:c.div,rating:p.rating,c1:p.c1,c2:p.c2,
-        poin:Math.round(hn.poin*(pengali[c.div]||1)),menang:hn.menang,seri:hn.seri,kalah:hn.kalah,
-        saya:false,npc:true});
+      if(p.nama===req.nama) pekanAcuan=Math.max(3,Math.min(30,semua.length/8));
+      const h=hitung(peserta,semua,slot,p.rating);
+      hasil.push({nama:p.nama||undefined,clubName:p.clubName,short:p.short,manager:p.manager,
+        country:g.country,negara:(NEGARA_RANK[g.country]||[])[0]||'',div:g.div,rating:p.rating,
+        c1:p.c1,c2:p.c2,poin:Math.round(h.poin*(pengali[g.div]||1)),
+        menang:h.menang,seri:h.seri,kalah:h.kalah,saya:p.nama===req.nama,npc:!p.nama});
     });
   });
   hasil.sort((x,y)=>y.poin-x.poin||y.menang-x.menang||y.rating-x.rating);
+  peringkatCache={waktu:Date.now(),hasil};
   const posisiSaya=hasil.findIndex(x=>x.saya)+1;
   let tampil=hasil.slice(0,100);
   if(posisiSaya>100) tampil=tampil.concat([Object.assign({peringkat:posisiSaya},hasil[posisiSaya-1])]);
