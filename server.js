@@ -45,7 +45,7 @@ const batasi = (maks) => (req, res, next) => {
 
 // ===== SALDO SAH: angka dari HP tidak dipercaya mentah-mentah =====
 const MODE_TESTER = process.env.MODE_TESTER === '1';           // 1 = Fame Pass/Premium dari HP masih diterima
-const JATAH_HADIAH = Number(process.env.JATAH_HADIAH) || 600;  // maks diamond hadiah dari dalam game per hari
+const JATAH_HADIAH = Number(process.env.JATAH_HADIAH) || 0 // jatah Diamond lokal DITUTUP: Diamond hanya dari server;  // maks diamond hadiah dari dalam game per hari
 const EXP_PER_HARI = Number(process.env.EXP_PER_HARI) || 1800; // maks tambahan exp manager per hari
 const AWAL_GEMS = 50;
 const angka = v => Math.max(0, Math.floor(Number(v) || 0));
@@ -62,7 +62,8 @@ function akun(u) {
 function kredit(u, gems, elite = 0, premiumHari = 0, coins = 0) {
   akun(u);
   if (u.sah.coins === undefined) u.sah.coins = u.save ? angka(u.save.coins ?? 1200000) : 1200000;
-  u.sah.gems += gems; u.sah.elite += elite; u.sah.coins = Math.max(0, u.sah.coins + coins);
+  u.sah.gems += gems; u.sah.elite += elite;
+  if (elite > 0) u.pernahFame = true; u.sah.coins = Math.max(0, u.sah.coins + coins);
   if (premiumHari) u.sah.premium = Math.max(Date.now(), u.sah.premium) + premiumHari * 86400000;
   u.kredit.push({ no: ++u.kreditNo, gems, elite, coins }); u.kredit = u.kredit.slice(-100);
   if (u.save) tempel(u, u.save);
@@ -156,7 +157,7 @@ function terimaSave(u, sv) {
   if (u.jatahHari !== hariWib()) { u.jatahHari = hariWib(); u.jatahPakai = 0; }
   const dasar = u.sah.gems - tg;
   const kirim = angka(sv.gems ?? dasar);
-  const naik = Math.min(Math.max(0, kirim - dasar), JATAH_HADIAH - u.jatahPakai);
+  const naik = Math.min(Math.max(0, kirim - dasar), Math.max(0, JATAH_HADIAH - u.jatahPakai) + angka(sv.__gemsGranted)); delete sv.__gemsGranted;
   u.jatahPakai += naik;
   u.sah.gems = Math.max(0, Math.min(kirim, dasar + naik) + tg);
   const elite = angka(sv.elite);
@@ -243,6 +244,24 @@ function mesinXpCost(p){ const age=Math.max(14,Math.min(45,Math.round(Number(p.a
   const gap=(Number(p.pot)||0)-((Number(p.rat)||0)+ups%4/4);
   if((Number(p.rat)||0)>=(Number(p.pot)||0)) return 0;
   return Math.max(1,Math.round(90*mesinInterp(MESIN.oV,age)*mesinInterp(MESIN.aV,Math.max(1,gap))*mesinInterp(MESIN.pV,Number(p.rat)||0))); }
+const NAMA_INDO_A = ['Rizky','Fajar','Bagas','Dimas','Ilham','Raka','Galih','Yoga','Arif','Bayu','Fikri','Hendra'];
+const NAMA_INDO_B = ['Pratama','Saputra','Nugroho','Hidayat','Ramadhan','Firmansyah','Setiawan','Prabowo','Utama','Wijaya','Kurniawan','Maulana'];
+const NAMA_ASING_A = ['Lucas','Mateo','Luka','Enzo','Kai','Noah','Thiago','Marco','Felix','Jonas','Arda','Viktor','Diego','Bruno','Andre','Stefan'];
+const NAMA_ASING_B = ['Moreira','Kovac','Silva','Rossi','Novak','Fischer','Almeida','Petrov','Costa','Weber','Santos','Lindqvist','Moretti','Horvat','Bakker','Vidal'];
+function identitasServer(p) {
+  // negara: 30% Indonesia (0), sisanya asing; nama mengikuti negara
+  p.nat = Math.random() < 0.3 ? 0 : 1 + Math.floor(Math.random() * 15);
+  const A_ = p.nat === 0 ? NAMA_INDO_A : NAMA_ASING_A;
+  const B_ = p.nat === 0 ? NAMA_INDO_B : NAMA_ASING_B;
+  p.name = A_[Math.floor(Math.random() * A_.length)] + ' ' + B_[Math.floor(Math.random() * B_.length)];
+  const r = Math.random();
+  p.pos = r < 0.12 ? 'GK' : r < 0.45 ? 'DF' : r < 0.78 ? 'MF' : 'FW';
+  p.posDetail = { GK:'GK', DF:['CB','RB','LB'][Math.floor(Math.random()*3)],
+    MF:['CDM','CM','CAM','RM','LM'][Math.floor(Math.random()*5)],
+    FW:['ST','RW','LW','SS'][Math.floor(Math.random()*4)] }[p.pos];
+  p.posAlt = [];
+  return p;
+}
 function mesinKlub(lama, sv, u) {
   if (!lama || !lama.clubName || !u) return;
   const A = v => Number(v) || 0;
@@ -327,17 +346,32 @@ function mesinKlub(lama, sv, u) {
   // server maks 90% nilai pasar pemain yang benar-benar hilang dari skuad.
   // Pemain masuk pinjaman keluar: fee maks 15% nilai. ---
   const finTransferDiff = Math.max(0, A((sv.fin||{}).transfer) - A((lama.fin||{}).transfer));
-  if (finTransferDiff > 0) {
+  if (finTransferDiff > 0 || (Array.isArray(sv.fameClaims) && sv.fameClaims.length !== (Array.isArray(lama.fameClaims) ? lama.fameClaims.length : 0))) {
     let plafon = 0;
     for (const p of lamaSquad) {
       if (!p || !p.id) continue;
-      if (!svIds.has(p.id)) plafon += A(p.val) * .9;
+      if (!svIds.has(p.id)) {
+        const offer = (Array.isArray(lama.directOffers) ? lama.directOffers : [])
+          .find(o => o && o.dir === 'masuk' && o.playerId === p.id && o.status === 'open');
+        if (offer) { const amt = Math.min(A(offer.amount), A(offer.npcCap) || A(offer.amount), A(p.val) * 1.25);
+          plafon += Math.round(amt * .95) + (A(lama.country) === 6 ? Math.round(amt * .1) : 0); }
+        else { const listing = (Array.isArray(lama.own) ? lama.own : []).find(o => o && o.playerId === p.id);
+          if (listing && (A(listing.bid) > 0 || A(listing.buyNow) > 0)) {
+            const amt = Math.min(Math.max(A(listing.bid), 0) || A(listing.buyNow), A(p.val) * 1.25);
+            plafon += Math.round(amt * .95) + (A(lama.country) === 6 ? Math.round(amt * .1) : 0);
+          } else plafon += A(p.val) * .9; }
+      }
       else { const np = svSquad.find(x => x && x.id === p.id);
         if (np && np.loanOut && !p.loanOut) plafon += A(p.val) * .15; }
     }
-    const fameBaru = (Array.isArray(sv.fameClaims) ? sv.fameClaims.length : 0) -
-                     (Array.isArray(lama.fameClaims) ? lama.fameClaims.length : 0);
-    if (fameBaru > 0) plafon += fameBaru * 5000000;
+    const FAME = { f1:[50000,0],p1:[0,5],f2:[0,2],p2:[250000,0],f3:[0,0],p3:[300000,0],f4:[100000,0],p4:[0,5],
+      f5:[0,3],p5:[500000,0],f6:[150000,0],p6:[0,0],f7:[0,0],p7:[0,0],f8:[0,3],p8:[750000,0],f9:[250000,0],p9:[0,0],f10:[0,5],p10:[0,30] };
+    const fameLama = new Set(Array.isArray(lama.fameClaims) ? lama.fameClaims : []);
+    for (const k of (Array.isArray(sv.fameClaims) ? sv.fameClaims : [])) {
+      if (fameLama.has(k) || !FAME[k]) continue;
+      if (k[0] === 'p' && !(A(lama.elite) > 0)) continue;
+      plafon += FAME[k][0]; sv.__gemsGranted = A(sv.__gemsGranted) + FAME[k][1];
+    }
     if (musimNaik) plafon += 3500000; // hadiah Fame Pass awal musim
     granted += Math.min(finTransferDiff, plafon);
   }
@@ -366,6 +400,13 @@ function mesinKlub(lama, sv, u) {
         p.rat = Math.max(40, Math.min(65, basis + Math.floor(Math.random()*9) - 4));
         p.pot = Math.min(96, p.rat + 8 + Math.floor(Math.random()*18));
         p.age = 16 + Math.floor(Math.random()*3);
+        identitasServer(p);
+      }
+      const lamaAkById = {};
+      (Array.isArray(lama.academy) ? lama.academy : []).forEach(p => { if (p && p.id) lamaAkById[p.id] = p; });
+      for (const p of sv.academy) {
+        const lp = p && lamaAkById[p.id];
+        if (lp) { p.name = lp.name; p.pos = lp.pos; p.posDetail = lp.posDetail; p.nat = lp.nat; }
       }
       sv.academy = sv.academy.filter(p => p && (lamaAkIds.has(p.id) || --baru >= -2));
     }
@@ -389,6 +430,16 @@ function mesinKlub(lama, sv, u) {
     if ('age' in p) p.age = musimNaik ? Math.min(45, A(lp.age) + 1) : A(lp.age);
     if ('morale' in p) p.morale = Math.max(A(lp.morale) - 15, Math.min(A(lp.morale) + 15, A(p.morale)));
     if ('contract' in p) p.contract = Math.max(0, Math.min(5, A(lp.contract) + 5, A(p.contract)));
+    // Negosiasi kontrak: gaji tidak bisa diturunkan dari HP, perpanjangan
+    // hanya sah kalau gaji naik minimal 2% (permintaan agen sekitar gaji
+    // lama x1,0-1,4), naik gaji sekali nego maks 2x.
+    if ('wage' in p) p.wage = Math.max(A(lp.wage), Math.min(A(p.wage), A(lp.wage) * 2));
+    if (A(p.contract) > A(lp.contract) && A(p.wage) < A(lp.wage) * 1.02)
+      p.contract = A(lp.contract);
+    if (A(p.contract) > A(lp.contract) + 4) p.contract = A(lp.contract) + 4;
+    // Kunci negosiasi hanya boleh pekan ini atau dibuka lagi.
+    if (p.negLockKey !== lp.negLockKey && p.negLockKey !== null &&
+        p.negLockKey !== (A(sv.season) + '-' + A(sv.week))) p.negLockKey = lp.negLockKey || null;
     if (!dipilihBaru.length && !pekanBaru.length && 'xp' in p)
       p.xp = Math.min(A(p.xp), A(lp.xp) + 5);
   }
@@ -396,11 +447,298 @@ function mesinKlub(lama, sv, u) {
   // --- Staff: maks 2 per posisi (4 kalau Premium), selebihnya dibuang ---
   const premium = A(sv.premiumUntil) > Date.now();
   if (!premium) { sv.staff3 = null; sv.staff4 = null; }
+  const STAFF_LEVEL = ['Pemula','Senior','Profesional','Elite','Legend'];
+  const STAFF_COST = [50000,200000,600000,2500000,5000000];
+  const STAFF_GAJI = [5000,20000,60000,250000,500000];
   for (const R of ['academy','fitness','psikolog','medical']) {
-    let isi = 0;
+    let isi = 0, legendDipakai = false;
     for (const wadah of ['staff','staff2','staff3','staff4']) {
-      if (sv[wadah] && sv[wadah][R]) { isi++; if (isi > (premium ? 4 : 2)) sv[wadah][R] = null; }
+      const st = sv[wadah] && sv[wadah][R];
+      if (!st) continue;
+      // kandidat staff katalog tetap: level/biaya/gaji dipaksa tabel server
+      let lv = Math.floor(A(st.levelIdx));
+      if (!(lv >= 0 && lv <= 4)) lv = Math.max(0, STAFF_LEVEL.indexOf(st.level));
+      if (lv === 4 && legendDipakai) { sv[wadah][R] = null; continue; }
+      if (lv === 4) legendDipakai = true;
+      st.levelIdx = lv; st.level = STAFF_LEVEL[lv];
+      st.cost = STAFF_COST[lv]; st.gaji = STAFF_GAJI[lv]; st.role = R;
+      isi++; if (isi > (premium ? 4 : 2)) sv[wadah][R] = null;
     }
+  }
+
+  // --- Tawaran langsung NPC: tawaran baru divalidasi server (80-95% nilai
+  // pasar, batas nego maks 125%, maks 2 tawaran masuk terbuka). Negosiasi
+  // tidak bisa melewati batas yang tercatat di server. ---
+  if (Array.isArray(sv.directOffers)) {
+    const lamaOffer = {}; (Array.isArray(lama.directOffers) ? lama.directOffers : [])
+      .forEach(o => { if (o && o.id) lamaOffer[o.id] = o; });
+    let masukTerbuka = 0;
+    sv.directOffers = sv.directOffers.filter(o => {
+      if (!o || typeof o !== 'object') return false;
+      const lp = lamaById[o.playerId];
+      if (o.dir === 'masuk') {
+        if (!lp) return false;
+        if (!lamaOffer[o.id]) {
+          o.amount = Math.max(Math.round(A(lp.val) * .8), Math.min(Math.round(A(lp.val) * .95), A(o.amount)));
+          o.npcCap = Math.min(A(lp.val) * 1.25, Math.max(o.amount, A(o.npcCap)));
+        } else {
+          o.npcCap = A(lamaOffer[o.id].npcCap) || o.npcCap;
+          o.amount = Math.min(A(o.amount), A(o.npcCap) || A(o.amount));
+        }
+        if (o.status === 'open') { masukTerbuka++; if (masukTerbuka > 2) return false; }
+      }
+      return true;
+    });
+  }
+
+  // --- Tim B: XP laga dihitung server, beku total tanpa Premium.
+  // Pemain Tim B baru dari roster lokal dibatasi rating/potensi/umur. ---
+  {
+    const premiumAktif = A(sv.premiumUntil) > Date.now();
+    if (!premiumAktif && lama.teamBClub) sv.teamBClub = lama.teamBClub;
+    for (const p of svSquad) {
+      if (!p || !p.teamB) continue;
+      const lp = lamaById[p.id];
+      if (!lp) { p.rat = 45 + Math.floor(Math.random() * 21);
+        p.pot = Math.min(85, p.rat + 5 + Math.floor(Math.random() * 16));
+        p.age = 17 + Math.floor(Math.random() * 6);
+        identitasServer(p); continue; }
+      if (!premiumAktif) { p.xp = A(lp.xp); p.rat = A(lp.rat); p.stam = A(lp.stam); continue; }
+      if (pekanBaru.length && lp.starter && A(lp.inj) === 0 && A(lp.rat) < A(lp.pot)) {
+        const r = resB[pekanBaru[0]] || {};
+        let gain = A(r.gf) > A(r.ga) ? 34 : A(r.gf) === A(r.ga) ? 26 : 20;
+        if (A(lp.age) <= 23) gain = Math.round(gain * 1.25);
+        let xp = A(lp.xp) + gain, rat = A(lp.rat);
+        const cost = mesinXpCost(lp);
+        if (cost > 0 && xp >= cost && rat < A(lp.pot)) { xp -= cost; rat += 1; }
+        p.xp = rat >= A(lp.pot) ? 0 : xp; p.rat = rat;
+      }
+    }
+  }
+
+  // --- Lelang pemain sendiri: tawaran NPC divalidasi server. Bid tidak
+  // bisa melewati beli-langsung / 125% nilai pasar, naiknya bertahap dan
+  // hanya setelah jadwal bid berikutnya yang tercatat di server. ---
+  if (Array.isArray(sv.own)) {
+    const lamaOwn = {}; (Array.isArray(lama.own) ? lama.own : []).forEach(o => { if (o && o.id) lamaOwn[o.id] = o; });
+    sv.own = sv.own.filter(o => {
+      if (!o || typeof o !== 'object') return false;
+      const lp = lamaById[o.playerId]; if (!lp) return false;
+      const lo = lamaOwn[o.id];
+      if (!lo) { o.bid = 0; o.leaderClub = null; o.history = [];
+        o.startPrice = Math.max(1000, A(o.startPrice));
+        if (o.buyNow) o.buyNow = Math.max(o.startPrice, A(o.buyNow));
+        o.nextBidAt = Date.now() + 25000; return true; }
+      o.startPrice = A(lo.startPrice); o.buyNow = lo.buyNow || null;
+      const cap = Math.min(o.buyNow || Infinity, A(lp.val) * 1.25);
+      if (A(o.bid) > A(lo.bid)) {
+        const step = Math.max(1000, Math.round(A(lp.val) * .025));
+        const bolehNaik = !lo.nextBidAt || Date.now() >= A(lo.nextBidAt);
+        o.bid = bolehNaik ? Math.min(A(o.bid), cap, (A(lo.bid) || o.startPrice) + step * 4) : A(lo.bid);
+        if (o.bid <= A(lo.bid)) { o.bid = A(lo.bid); o.leaderClub = lo.leaderClub || null; }
+        o.nextBidAt = Date.now() + Math.max(45000, Math.min(21600000, (A(o.realSec) || 300) * 100));
+      } else { o.bid = Math.min(A(o.bid), cap); }
+      return true;
+    });
+  }
+
+  // --- Kejadian laga: cedera, kartu, moral, suporter, direksi di-roll
+  // SERVER saat hasil pekan baru masuk. Tampilan animasi di HP bisa beda
+  // tipis, hasil akhir yang berlaku yang ini. ---
+  if (pekanBaru.length) {
+    const r = resB[pekanBaru[0]] || {};
+    const hasil = A(r.gf) > A(r.ga) ? 1 : A(r.gf) === A(r.ga) ? 0 : -1;
+    const medis = Math.max(1, Math.min(10, A((lama.facilities||{}).medical) || 1));
+    const starter = svSquad.filter(p => { const lp = lamaById[p && p.id];
+      return lp && lp.starter && !lp.teamB && A(lp.inj) === 0; });
+    for (const p of svSquad) {
+      const lp = lamaById[p && p.id]; if (!lp || lp.teamB) continue;
+      if ('morale' in p) p.morale = Math.max(20, Math.min(99,
+        A(lp.morale) + (lp.starter ? (hasil === 1 ? 3 : hasil === 0 ? 1 : -3) : -1)));
+      p.susp = A(lp.susp); p.yellows = A(lp.yellows);
+      if (A(lp.inj) === 0 && A(p.inj) > 0 && !starter.includes(p)) { p.inj = 0; p.injSev = 0; p.injUntil = 0; }
+    }
+    // cedera: maks 1 pemain per laga
+    const calon = starter.filter(p => Math.random() <
+      Math.max(.005, .04 + (A(lamaById[p.id].stam) < 50 ? .04 : 0) - medis * .003));
+    if (calon.length) {
+      const p = calon[Math.floor(Math.random() * calon.length)];
+      const roll = Math.random();
+      const sev = roll < .6 ? 1 : roll < .9 ? 2 : 3;
+      let pekan = sev === 1 ? 1 : sev === 2 ? 2 + Math.floor(Math.random()*2) : 4 + Math.floor(Math.random()*3);
+      if (medis >= 7) pekan = Math.max(1, pekan - 1);
+      p.inj = pekan; p.injSev = sev;
+      p.injUntil = Date.now() + (sev >= 3 ? 5*24 : sev === 2 ? 2*24 : 6) * 3600000;
+      if (sev >= 3) p.injSevere = A(lamaById[p.id].injSevere) + 1;
+      p.morale = Math.max(20, A(p.morale) - 6);
+    }
+    // kartu: kuning 18%, merah langsung 3%
+    if (starter.length && Math.random() < .18) {
+      const p = starter[Math.floor(Math.random() * starter.length)];
+      p.yellows = A(p.yellows) + 1;
+      if (p.yellows >= 5) { p.susp = Math.max(A(p.susp), 1); p.yellows = 0; p.suspReason = 'kuning'; }
+    }
+    if (starter.length && Math.random() < .03) {
+      const p = starter[Math.floor(Math.random() * starter.length)];
+      p.susp = Math.max(A(p.susp), 1); p.suspReason = 'merah';
+    }
+    if (sv.life && typeof sv.life === 'object') {
+      const lifeL = (lama.life && typeof lama.life === 'object') ? lama.life : {};
+      sv.life.fans = Math.max(0, Math.min(100, A(lifeL.fans ?? 62) + (hasil === 1 ? 4 : hasil === 0 ? 1 : -4)));
+      sv.life.board = Math.max(0, Math.min(100, A(lifeL.board ?? 58) + (hasil === 1 ? 3 : hasil === 0 ? 0 : -3)));
+    }
+  }
+
+  // --- Transisi musim: kontrak berkurang 1, kontrak habis pergi gratis,
+  // pensiun jadi legenda di-roll SERVER (umur 35+ peluang naik, GOAT 38+).
+  // Perpanjangan di jeda musim tetap sah kalau gaji naik. ---
+  if (musimNaik && Array.isArray(sv.squad)) {
+    if (!Array.isArray(sv.legends)) sv.legends = [];
+    const lamaLegends = Array.isArray(lama.legends) ? lama.legends : [];
+    // legenda baru dari HP hanya sah kalau pemainnya memang dari skuad lama
+    // dan umurnya masuk syarat pensiun; ratingnya dari data server.
+    sv.legends = sv.legends.filter(lg => {
+      if (!lg || lamaLegends.some(x => x && x.name === lg.name && A(x.season) === A(lg.season))) return !!lg;
+      const lp = lamaSquad.find(p => p && p.name === lg.name);
+      if (!lp) return false;
+      const umurBaru = A(lp.age) + 1;
+      if (!(umurBaru >= 35 || (A(lp.pot) >= 98 && umurBaru >= 38))) return false;
+      lg.rat = A(lp.rat); lg.pot = A(lp.pot); lg.age = umurBaru; lg.season = A(lama.season);
+      return true;
+    }).slice(0, 50);
+    sv.squad = sv.squad.filter(p => {
+      const lp = lamaById[p && p.id];
+      if (!lp || lp.loan || lp.teamB) return true;
+      // kontrak musim baru = kontrak lama - 1, kecuali nego gaji naik
+      const negoSah = A(p.wage) >= A(lp.wage) * 1.02;
+      if (!negoSah) p.contract = A(lp.contract) - 1;
+      if (A(p.contract) <= 0) return false; // pergi gratis
+      const umurBaru = A(lp.age) + 1;
+      const peluang = A(lp.pot) >= 98
+        ? (umurBaru >= 38 ? Math.min(.9, (umurBaru - 37) * .25) : 0)
+        : (umurBaru >= 35 ? Math.min(.95, (umurBaru - 34) * .24) : 0);
+      if (peluang > 0 && Math.random() < peluang) {
+        if (!sv.legends.some(x => x && x.name === lp.name && A(x.season) === A(lama.season)))
+          sv.legends.unshift({ name: lp.name, pos: lp.pos, rat: A(lp.rat), pot: A(lp.pot),
+            age: umurBaru, nat: A(lp.nat), season: A(lama.season), role: null,
+            skin: lp.skin, hair: lp.hair, hairC: lp.hairC, face: lp.face });
+        return false;
+      }
+      p.stam = 100;
+      if ('morale' in p) p.morale = Math.max(55, Math.min(85, A(p.morale)));
+      p.inj = Math.max(0, A(lp.inj) - 4);
+      if (p.inj === 0) { p.injSev = 0; p.injUntil = 0; }
+      p.yellows = 0; p.susp = 0;
+      return true;
+    });
+  }
+
+  // Lelang GOAT: state di save tidak dipercaya, yang berlaku server.
+  if (sv.goatEvent && typeof sv.goatEvent === 'object' && sv.goatEvent.stage !== 'idle')
+    sv.goatEvent = { stage: 'idle', lastSeason: A(sv.goatEvent.lastSeason) };
+  if (Array.isArray(sv.squad)) sv.squad = sv.squad.filter(p => {
+    if (!p || lamaById[p.id]) return true;
+    if ((p.goatEvent || p.goatCand) && A(p.pot) >= 98)
+      return (u.goatMenang || []).includes(String(p.originId || p.id));
+    return true;
+  });
+
+  // --- TIMPA TOTAL: hitungan HP tidak dipakai. Semua nilai turunan
+  // dihitung ulang / dikunci dari data server di sini. ---
+  {
+    // identitas klub permanen dari server
+    sv.clubName = lama.clubName; sv.manager = lama.manager;
+    sv.country = lama.country; sv.div = lama.div;
+    // musim/pekan tidak bisa loncat dari HP
+    if (musimNaik) { sv.season = A(lama.season) + 1; sv.week = 1; }
+    else {
+      sv.season = A(lama.season);
+      sv.week = Math.max(A(lama.week), Math.min(A(lama.week) + 1, A(sv.week) || A(lama.week)));
+    }
+    // nilai pasar & gaji dihitung ulang rumus server
+    const nilaiServer = p => {
+      const rat = A(p.rat), age = A(p.age) || 20, pot = A(p.pot);
+      const u_ = age <= 18 ? .45 : age <= 21 ? .38 : age <= 24 ? .25 : age <= 29 ? .1 : .03;
+      const H = Math.max(33, Math.min(99, rat + Math.max(0, pot - rat) * u_));
+      let z = 14000 * Math.pow(1.148, H - 33);
+      if (age <= 21) z *= 1.15; else if (age <= 25) z *= 1.05;
+      else if (age >= 33) z *= .5; else if (age >= 30) z *= .72;
+      return Math.round(Math.min(z, 65000000) / 1000) * 1000;
+    };
+    const adaPekanBaru = typeof pekanBaru !== 'undefined' && pekanBaru.length > 0;
+    for (const wadah of ['squad','academy']) {
+      if (!Array.isArray(sv[wadah])) continue;
+      for (const p of sv[wadah]) {
+        if (!p) continue;
+        p.val = nilaiServer(p);
+        const lp = lamaById[p.id] ||
+          (Array.isArray(lama.academy) ? lama.academy.find(x => x && x.id === p.id) : null);
+        const gajiRumus = Math.max(500, Math.round(p.val * .0035 / 500) * 500);
+        // gaji hasil nego sah (naik dari lama) dipertahankan, inflasi HP dipotong
+        p.wage = lp ? Math.max(gajiRumus, Math.min(A(p.wage) || gajiRumus, A(lp.wage) * 1.5)) : gajiRumus;
+        // statistik laga: tanpa pekan hasil baru, kembali ke data server;
+        // ganti musim statistik direset server
+        if (lp && musimNaik) {
+          p.apps = 0; p.goals = 0; p.assists = 0; p.yellows = 0;
+          if (p.stats) p.stats = { apps:0, goals:0, assists:0, ratingSum:0, ratingCount:0, yellows:0, reds:0 };
+        } else if (lp && !adaPekanBaru) {
+          for (const k of ['apps','goals','assists','clubApps'])
+            if (k in lp) p[k] = A(lp[k]);
+          if (lp.stats) p.stats = JSON.parse(JSON.stringify(lp.stats));
+        }
+        if (lp) { p.joinedSeason = lp.joinedSeason; p.joinedWeek = lp.joinedWeek; }
+      }
+    }
+    // starter maks 11
+    let jmlStarter = 0;
+    for (const p of (Array.isArray(sv.squad) ? sv.squad : [])) {
+      if (p && p.starter && !p.teamB) { jmlStarter++; if (jmlStarter > 11) p.starter = false; }
+    }
+    // suporter/direksi: perubahan dibatasi, kejadian laga sudah di-roll di atas
+    if (sv.life && lama.life) {
+      for (const k of ['fans','board'])
+        sv.life[k] = Math.max(0, Math.min(100,
+          Math.max(A(lama.life[k]) - 6, Math.min(A(lama.life[k]) + 6, A(sv.life[k])))));
+    }
+    // item EXP x2 tidak bisa bertambah dari HP (kecuali jatah Fame Pass)
+    if ('expBoostItems' in sv)
+      sv.expBoostItems = Math.max(0, Math.min(A(sv.expBoostItems),
+        A(lama.expBoostItems) + (A(lama.elite) > 0 ? 1 : 0)));
+    // level manager dari catatan server
+    if (u.levelManager && u.levelManager.level) sv.managerLevel = u.levelManager.level;
+    else if ('managerLevel' in sv)
+      sv.managerLevel = Math.max(1, Math.min(100, A(lama.managerLevel) + 1, A(sv.managerLevel) || 1));
+    // formasi whitelist, taktik disaring
+    const FORMASI = ['4-3-3','4-4-2','3-5-2','4-2-3-1','3-4-3','5-3-2','4-1-4-1','4-3-1-2','3-4-1-2','5-4-1','4-4-1-1','4-2-2-2','3-1-4-2','3-4-2-1','5-2-1-2'];
+    if (sv.formation && !FORMASI.includes(sv.formation)) sv.formation = lama.formation || '4-3-3';
+    if (sv.tactics && typeof sv.tactics === 'object') {
+      const t = {};
+      for (const [k, v] of Object.entries(sv.tactics).slice(0, 20))
+        if (typeof v === 'string') t[k] = v.slice(0, 30);
+        else if (typeof v === 'number') t[k] = Math.max(0, Math.min(100, v));
+        else if (typeof v === 'boolean') t[k] = v;
+      sv.tactics = t;
+    }
+    // fasilitas tidak bisa turun dari HP
+    if (sv.facilities && lama.facilities)
+      for (const k of ['stadium','training','academy','medical'])
+        sv.facilities[k] = Math.max(A(lama.facilities[k]) || 1, A(sv.facilities[k]) || 1);
+    // tawaran langsung: jumlah & harga dibatasi nilai server
+    if (Array.isArray(sv.directOffers)) {
+      const maksTawaran = (Array.isArray(lama.directOffers) ? lama.directOffers.length : 0) + 3;
+      sv.directOffers = sv.directOffers.slice(0, Math.max(3, maksTawaran)).filter(o => {
+        if (!o) return false;
+        const p = (sv.squad || []).find(x => x && x.id === (o.playerId || o.id));
+        if (p && o.price) o.price = Math.max(0, Math.min(A(o.price), Math.round(p.val * 1.2)));
+        return true;
+      });
+    }
+    // inbox dibatasi, pratinjau mengikuti musim/pekan server
+    if (Array.isArray(sv.inbox)) sv.inbox = sv.inbox.slice(0, 50);
+    if (sv.preview && typeof sv.preview === 'object') {
+      sv.preview.season = sv.season; sv.preview.week = sv.week;
+    }
+    if (A(sv.marketStart) > Date.now()) sv.marketStart = lama.marketStart || Date.now();
   }
 
   // --- Coin final: saldo lama + pemberian server - belanja terdeteksi.
@@ -702,6 +1040,45 @@ app.post('/api/kapten', cekToken, (req,res)=>{
   db.users[req.nama].kapten={c:String((req.body||{}).c||''),v:String((req.body||{}).v||'')}; simpan(); res.json({ok:true});
 });
 app.get('/api/kapten', cekToken, (req,res)=>{ res.json(db.users[req.nama].kapten||{c:'',v:''}); });
+
+// ===== PROFIL ONLINE: bio, frame, gelar, slot taktik, asisten, logo galeri,
+// badge sakura disimpan SERVER per akun (dulu cuma localStorage HP) =====
+function bersihkanProfil(p, u) {
+  const out = {};
+  if (!p || typeof p !== 'object') return out;
+  if (typeof p.bio === 'string') out.bio = p.bio.slice(0, 300);
+  // Hadiah Fame Pass terkunci: frame musim (sakura/aurora/inferno/nebula)
+  // belum bisa dimiliki siapa pun (Segera Hadir), frame emas hanya selama
+  // Fame Pass aktif di server. NPC tidak punya profilOnline sama sekali.
+  if (typeof p.frame === 'string') {
+    const f = p.frame.slice(0, 40);
+    const eliteAktif = !!(u && u.sah && u.sah.elite > 0);
+    out.frame = (f === 'emas' && eliteAktif) ? 'emas' : 'polos';
+  }
+  if (Array.isArray(p.gelar)) out.gelar = p.gelar.filter(x => typeof x === 'string').slice(0, 100).map(x => x.slice(0, 80));
+  if (Array.isArray(p.slotTaktik)) out.slotTaktik = p.slotTaktik.slice(0, 5).map(s =>
+    s && typeof s === 'object' ? { formation: String(s.formation || '4-3-3').slice(0, 12),
+      tactics: (s.tactics && typeof s.tactics === 'object' && JSON.stringify(s.tactics).length < 2000) ? s.tactics : {} } : null);
+  if (p.asisten && typeof p.asisten === 'object')
+    out.asisten = { latihan: !!p.asisten.latihan, pers: !!p.asisten.pers };
+  if (typeof p.logoGaleri === 'string' && p.logoGaleri.startsWith('data:image/') && p.logoGaleri.length <= 400000)
+    out.logoGaleri = p.logoGaleri;
+  if (p.logoGaleriUnlock) out.logoGaleriUnlock = true;
+  // Badge sakura hanya untuk yang pernah Fame Pass menurut server.
+  if (p.badgeSakura && u && (u.pernahFame || (u.sah && u.sah.elite > 0))) out.badgeSakura = true;
+  return out;
+}
+app.get('/api/profil-online', cekToken, (req, res) => {
+  res.json({ profil: db.users[req.nama].profilOnline || null });
+});
+app.post('/api/profil-online', cekToken, (req, res) => {
+  const u = db.users[req.nama];
+  akun(u);
+  const masuk = bersihkanProfil((req.body || {}).profil, u);
+  u.profilOnline = { ...(u.profilOnline || {}), ...masuk };
+  simpan();
+  res.json({ ok: true, profil: u.profilOnline });
+});
 
 // ===== LIGA ONLINE + CUP (pemain vs pemain, otomatis ikut jam) =====
 if (!db.liga) db.liga = { clubs: {}, hasil: {}, grupMulai: {} };
@@ -1251,6 +1628,22 @@ app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
   const rat = Math.floor(angka(p.rat)), age = Math.floor(angka(p.age)), pot = Math.floor(angka(p.pot));
   if (!p.id || !p.name || !(rat >= 30 && rat <= 85) || !(age >= 14 && age <= 45) || !(pot >= rat && pot <= 90))
     return res.json({ ok: false, pesan: 'Data pemain agen bebas tidak valid.' });
+  // Daftar agen bebas dibuat dari seed musim/pekan: id harus cocok pola
+  // daftar pekan ini/pekan lalu, rating dibatasi basis divisi +12.
+  const MF = [82,75,69,63,58,53,48];
+  const divS = Math.max(0, Math.min(6, Math.floor(angka(u.save.div, 6))));
+  const mId = String(p.id).match(/^m-bebas-(\d+)-(\d+)-(\d+)$/);
+  const dariTimB = (u.save.teamBFreeAgents || []).some(x => x && String(x.id) === String(p.id));
+  if (!dariTimB) {
+    const musimS = Math.max(1, Math.floor(angka(u.save.season, 1)));
+    const pekanS = Math.max(1, Math.floor(angka(u.save.week, 1)));
+    const cocok = mId && Number(mId[3]) < 6 &&
+      ((Number(mId[1]) === musimS && Math.abs(Number(mId[2]) - pekanS) <= 1) ||
+       (Number(mId[1]) === musimS - 1 && Number(mId[2]) >= 29));
+    if (!cocok) return res.json({ ok: false, pesan: 'Pemain ini tidak ada di daftar agen bebas pekan ini.' });
+    if (rat > MF[divS] + 12) return res.json({ ok: false, pesan: 'Rating pemain ini di atas batas daftar agen bebas divisimu.' });
+    if (age >= 24 && pot > rat + 6) return res.json({ ok: false, pesan: 'Potensi pemain ini tidak cocok dengan daftar agen bebas.' });
+  }
   if ((u.save.squad || []).filter(x => x && !x.loanOut).length >= 25)
     return res.json({ ok: false, pesan: 'Skuad penuh (25). Jual pemain dulu.' });
   u.agenBebasDiambil = u.agenBebasDiambil || [];
@@ -1744,6 +2137,105 @@ app.post('/api/pilihan-awal', cekToken, (req, res) => {
 });
 
 // ===== PINTU RAHASIA PEMILIK: kunci hanya di Railway Variables =====
+
+// ===== LELANG GOAT SERVER: global, maks 2 pemain per 20 musim =====
+// Pemain di-roll server, bid server, pemenang bayar coin server.
+// Musim global = musim tertinggi di antara semua akun.
+function musimGlobalGoat() {
+  let m = 1;
+  for (const u of Object.values(db.users))
+    if (u && u.save) m = Math.max(m, Math.floor(angka(u.save.season, 1)));
+  return m;
+}
+function kuotaGoat() {
+  const m = musimGlobalGoat();
+  const riwayat = (db.goatMusim || []).filter(x => m - x < 20);
+  return { musim: m, terpakai: riwayat.length, sisa: Math.max(0, 2 - riwayat.length) };
+}
+const NAMA_GOAT_A = ['Rafael','Mateo','Luka','Enzo','Kai','Noah','Thiago','Marco','Felix','Jonas','Arda','Viktor'];
+const NAMA_GOAT_B = ['Moreira','Kovac','Silva','Rossi','Novak','Fischer','Almeida','Petrov','Costa','Weber','Santos','Lindqvist'];
+function buatLelangGoat() {
+  const k = kuotaGoat();
+  if (k.sisa <= 0) return { ok: false, pesan: 'Kuota GOAT habis: sudah 2 pemain dalam 20 musim terakhir (musim global ' + k.musim + ').' };
+  if (db.goatLelang && db.goatLelang.status === 'jalan')
+    return { ok: false, pesan: 'Lelang GOAT sedang berjalan.' };
+  const pos = ['GK','DF','MF','FW'][Math.floor(Math.random() * 4)];
+  const rat = 88 + Math.floor(Math.random() * 5);
+  const pot = 98 + Math.floor(Math.random() * 2);
+  const val = nilaiTransfer(rat, 19, pot);
+  const pemain = { id: 'goat-' + Date.now(), name: NAMA_GOAT_A[Math.floor(Math.random()*12)] + ' ' + NAMA_GOAT_B[Math.floor(Math.random()*12)],
+    pos, age: 19, rat, pot, val, wage: Math.max(500, Math.round(val * 0.0035 / 500) * 500),
+    stam: 92, morale: 85, inj: 0, injUntil: 0, contract: 4, xp: 0, apps: 0, susp: 0, yellows: 0,
+    starter: false, goatCand: true, goatEvent: true, goatLocked: false, nat: Math.floor(Math.random() * 16) };
+  db.goatLelang = { id: pemain.id, musim: k.musim, status: 'jalan', pemain,
+    startPrice: Math.round(val * 0.8 / 10000) * 10000, bid: 0, penawar: null,
+    endsAt: Date.now() + 24 * 3600000, history: [] };
+  db.goatMusim = [...(db.goatMusim || []), k.musim].slice(-10);
+  simpan();
+  return { ok: true, pesan: 'Lelang GOAT dibuka: ' + pemain.name + ' rating ' + rat + ' potensi ' + pot + ' (musim global ' + k.musim + ', kuota terpakai ' + (k.terpakai + 1) + '/2 per 20 musim).' };
+}
+function selesaikanGoat() {
+  const L = db.goatLelang;
+  if (!L || L.status !== 'jalan' || Date.now() < L.endsAt) return;
+  L.status = 'selesai';
+  if (L.penawar && db.users[L.penawar]) {
+    const u = db.users[L.penawar]; akun(u);
+    if ((u.sah.coins || 0) >= L.bid && u.save && Array.isArray(u.save.squad) &&
+        u.save.squad.filter(p => p && !p.loanOut).length < 25) {
+      kredit(u, 0, 0, 0, -L.bid);
+      const p = { ...L.pemain, id: 'p-' + Date.now(), originId: L.pemain.id,
+        joinedSeason: u.save.season || 1, joinedWeek: Math.min(u.save.week || 1, 22), clubApps: 0 };
+      u.save.squad.push(p);
+      u.goatMenang = [...(u.goatMenang || []), L.pemain.id].slice(-5);
+      L.pemenang = L.penawar;
+    } else L.pemenang = null;
+  }
+  simpan();
+}
+app.get('/api/goat/daftar', cekToken, (req, res) => {
+  selesaikanGoat();
+  const k = kuotaGoat();
+  // jadwal otomatis: musim global kelipatan pola 7 dan 16 dalam 20 musim
+  if ((!db.goatLelang || db.goatLelang.status !== 'jalan') &&
+      [7, 16].includes(k.musim % 20) && !(db.goatMusim || []).includes(k.musim) && k.sisa > 0)
+    buatLelangGoat();
+  const L = db.goatLelang;
+  if (!L || L.status !== 'jalan')
+    return res.json({ ok: true, aktif: false, kuota: k });
+  res.json({ ok: true, aktif: true, kuota: k, lelang: {
+    pemain: { name: L.pemain.name, pos: L.pemain.pos, age: 19, rat: L.pemain.rat, pot: L.pemain.pot, val: L.pemain.val },
+    startPrice: L.startPrice, bid: L.bid, endsAt: L.endsAt,
+    memimpin: L.penawar === req.nama, adaPenawar: !!L.penawar,
+    history: L.history.slice(-5) } });
+});
+app.post('/api/goat/tawar', cekToken, (req, res) => {
+  selesaikanGoat();
+  const L = db.goatLelang;
+  if (!L || L.status !== 'jalan') return res.json({ ok: false, pesan: 'Tidak ada lelang GOAT berjalan.' });
+  if (L.penawar === req.nama) return res.json({ ok: false, pesan: 'Kamu sedang memimpin.' });
+  const u = db.users[req.nama]; akun(u);
+  const step = Math.max(100000, Math.round(L.pemain.val * 0.025 / 10000) * 10000);
+  const bidBaru = L.bid ? L.bid + step : L.startPrice;
+  if ((u.sah.coins || 0) < bidBaru)
+    return res.json({ ok: false, pesan: 'Coin tidak cukup untuk bid ' + bidBaru.toLocaleString('id-ID') + '.' });
+  if (u.save && Array.isArray(u.save.squad) && u.save.squad.filter(p => p && !p.loanOut).length >= 25)
+    return res.json({ ok: false, pesan: 'Skuad penuh (25). Jual pemain dulu.' });
+  L.bid = bidBaru; L.penawar = req.nama;
+  L.history.push({ who: 'user', amount: bidBaru, at: Date.now() });
+  if (L.endsAt - Date.now() <= 300000) L.endsAt += 300000;
+  // NPC bisa membalas, batas 160% nilai pasar, peluang turun dekat batas
+  const capNpc = L.pemain.val * 1.6;
+  let pesan = 'Kamu memimpin di ' + bidBaru.toLocaleString('id-ID') + '.';
+  if (bidBaru + step <= capNpc && Math.random() < 0.55) {
+    L.bid = bidBaru + step; L.penawar = 'NPC';
+    L.history.push({ who: 'npc', amount: L.bid, at: Date.now() });
+    pesan = 'Klub NPC membalas ke ' + L.bid.toLocaleString('id-ID') + '. Bid lagi kalau mau.';
+  }
+  L.history = L.history.slice(-8);
+  simpan();
+  res.json({ ok: true, pesan, bid: L.bid, memimpin: L.penawar === req.nama });
+});
+
 app.get('/rahasia', (req,res)=>{
   res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
   <body style="font-family:sans-serif;background:#0a0f1c;color:#fff;padding:24px;max-width:380px;margin:auto">
@@ -1859,6 +2351,7 @@ app.post('/api/rahasia', batasi(5), (req,res)=>{
         +' ('+new Date(x.waktu).toLocaleString('id-ID')+')');
     return res.json({ok:true,pesan:baris.join("\n")});
   }
+  if (b.jenis==='goat') { const r=buatLelangGoat(); return res.json(r); }
   if (b.jenis==='backup') return res.json({ok:true,data:JSON.stringify(db)});
   if (b.jenis==='pengumuman') {
     const teks=String(b.teks||"").trim().slice(0,300);
