@@ -614,11 +614,19 @@ function hasilPekan(saya,pekan,musim){
   }
   db.liga.hasil[kunci]=hasil;simpan();return hasil;
 }
+function skuadBot(saya,slot,rating){
+  const rnd = acakTetap('skuad|' + saya.country + '|' + saya.div + '|' + saya.group + '|' + slot);
+  const nm = MGR_NEGARA[saya.country] || MGR_NEGARA[0];
+  const ambil = () => nm[Math.floor(rnd() * nm.length)].split(' ');
+  return ['GK','GK','RB','CB','CB','CB','LB','CDM','CM','CM','CAM','RW','LW','ST','ST','ST'].map(pos => ({
+    name: ambil()[0] + ' ' + ambil().slice(-1)[0], pos, posDetail: pos,
+    age: 18 + Math.floor(rnd() * 16), rat: Math.max(30, Math.min(99, rating + Math.floor(rnd() * 9) - 4)), starter: true }));
+}
 function pilihPemain(skuad,rnd,untukAssist){
   const pool=(skuad||[]).filter(p=>p&&p.name);
   if(!pool.length)return null;
   const bobot=p=>{const d=String(p.posDetail||p.pos||'').toUpperCase();
-    if(untukAssist)return /CAM|CM|LW|RW/.test(d)?8:/LM|RM|CDM/.test(d)?4:/ST|FW/.test(d)?3:1;
+    if(untukAssist)return /GK/.test(d)?0.05:/CAM|CM|LW|RW/.test(d)?8:/LM|RM|CDM/.test(d)?4:/ST|FW/.test(d)?3:1;
     return /ST|FW/.test(d)?12:/LW|RW/.test(d)?8:/CAM/.test(d)?5:/CM|LM|RM/.test(d)?3:/GK/.test(d)?0.1:1;};
   let total=0;const w=pool.map(p=>{const x=bobot(p)*(0.6+(Number(p.rat)||50)/60);total+=x;return x});
   let r=rnd()*total;
@@ -632,7 +640,7 @@ function detailGol(saya,h,peserta){
   const out=[];
   [[h.kandang,h.skor[0]],[h.tandang,h.skor[1]]].forEach(([slot,jml])=>{
     const klub=peserta[slot];if(!klub)return;
-    const skuad=(klub.squad||[]).filter(p=>p&&p.starter).length>=7?(klub.squad||[]).filter(p=>p&&p.starter):(klub.squad||[]).slice(0,11);
+    let skuad=(klub.squad||[]).filter(p=>p&&p.starter).length>=7?(klub.squad||[]).filter(p=>p&&p.starter):(klub.squad||[]).slice(0,11);if(!skuad.length)skuad=skuadBot(saya,slot,klub.rating||50);
     for(let i=0;i<jml;i++){
       const g=pilihPemain(skuad,rnd,false);if(!g)continue;
       let a=null;if(rnd()<0.75){for(let t=0;t<4&&(!a||a.name===g.name);t++)a=pilihPemain(skuad,rnd,true);if(a&&a.name===g.name)a=null}
@@ -710,10 +718,7 @@ app.get('/api/liga/klub', cekToken, (req, res) => {
   let squad;
   if (c.nama) squad = (c.squad || []).filter(Boolean).map(p => ({ name: bersih(p.name), pos: bersih(p.pos), age: p.age, rat: p.rat, val: p.val }));
   else {
-    const rnd = acakTetap('skuad|' + country + '|' + div + '|' + group + '|' + slot), nm = MGR_NEGARA[country] || MGR_NEGARA[0];
-    const ambil = () => nm[Math.floor(rnd() * nm.length)].split(' ');
-    squad = ['GK','GK','RB','CB','CB','CB','LB','CDM','CM','CM','CAM','RW','LW','ST','ST','ST'].map(pos => ({
-      name: ambil()[0] + ' ' + ambil().slice(-1)[0], pos, age: 18 + Math.floor(rnd() * 16), rat: Math.max(30, Math.min(99, c.rating + Math.floor(rnd() * 9) - 4)) }));
+    squad = skuadBot(saya, slot, c.rating);
   }
   res.json({ ...publik(c), squad });
 });
@@ -737,7 +742,7 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
     tandingBerikut: berikut >= 0 ? { pekan: berikut + 1, jam: jadwal[berikut],
       lawan: lawanBerikut.clubName, lawanAsli: !!lawanBerikut.nama,
       kandang: jadwalSaya[berikut].kandang } : null,
-    hasilTerakhir: hasilSaya.length ? hasilSaya[hasilSaya.length - 1] : null, jadwalSaya });
+    hasilTerakhir: hasilSaya.length ? { ...hasilSaya[hasilSaya.length - 1], pencetak: detailGol(saya, hasilSaya[hasilSaya.length - 1], peserta) } : null, jadwalSaya });
 });
 app.get('/api/liga/statistik', cekToken, (req, res) => {
   const saya = db.liga.clubs[req.nama];
