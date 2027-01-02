@@ -292,6 +292,15 @@ function validasiSave(lama, baru, u) {
           p.injUntil = Math.min(pulih, maksPulih);
           if (p.injUntil <= sekarang) { p.inj = 0; p.injUntil = 0; p.injType = null; p.injSev = 0; p.forced = false; }
         } else { p.injUntil = 0; }
+        // Stamina: pulih maks 4%/jam dari stamina terakhir di server.
+        if ('stam' in p) {
+          const stamLama = lamaP ? angka(lamaP.stam, 100) : 100;
+          p.stam = Math.max(0, Math.min(100, angka(p.stam, stamLama), stamLama + jam * 4 + 2));
+        }
+        // Kontrak, moral, janji peran: dibatasi server.
+        if ('contract' in p) p.contract = Math.max(0, Math.min(5, Math.floor(angka(p.contract,1))));
+        if ('morale' in p) p.morale = Math.max(0, Math.min(100, angka(p.morale,70)));
+        if (p.rolePromise && angka(p.rolePromise.season,0) > angka(sv.season,1)) p.rolePromise = null;
         const parahLama = lamaP ? angka(lamaP.injSevere,0) : 0;
         p.injSevere = Math.max(parahLama, Math.min(angka(p.injSevere,parahLama), parahLama + 1));
         if (p.injSevere < 6) p.injRetire = false;
@@ -344,6 +353,9 @@ function validasiSave(lama, baru, u) {
     }
   }
   if (sv.sponsor !== null && sv.sponsor !== undefined && typeof sv.sponsor !== 'string') sv.sponsor = null;
+  if (angka(sv.staminaAt,0) > Date.now()) sv.staminaAt = Date.now();
+  // Tim B hanya aktif selama Premium; lewat itu dibekukan server.
+  sv.teamBFrozen = !(angka(sv.premiumUntil,0) > Date.now());
   return sv;
 }
 app.post('/api/save', cekToken, (req, res) => {
@@ -564,10 +576,20 @@ function klubBot(saya, slot, mainMaks, musim) {
   const kotaBot = negBot[1][(slot + saya.group * 5 + saya.div * 3) % negBot[1].length];
   const polaBot = saya.country === 0 ? ['PS {c}','{c} FC','{c} Raya','Persada {c}','Garuda {c}','{c} United','Bintang {c}'] : ['{c} FC','{c} United','{c} City','{c} Rovers','{c} Athletic','{c}'];
   const namaBot = polaBot[(slot + saya.group) % polaBot.length].replace('{c}', kotaBot);
+  const formasiBot = ['4-4-2','4-3-3','4-2-3-1','3-5-2','5-3-2','4-1-4-1'][Math.floor(rnd() * 6)];
+  const taktikBot = { formation: formasiBot,
+    style: ['menyerang','seimbang','bertahan'][Math.floor(rnd() * 3)],
+    press: ['rendah','sedang','tinggi'][Math.floor(rnd() * 3)],
+    tempo: ['lambat','normal','cepat'][Math.floor(rnd() * 3)],
+    playStyle: ['penguasaan','pressing','serangan-balik','main-sayap','bertahan-rapat'][Math.floor(rnd() * 5)],
+    width: ['sempit','normal','lebar'][Math.floor(rnd() * 3)],
+    line: ['dalam','normal','tinggi'][Math.floor(rnd() * 3)],
+    passing: ['pendek','campuran','langsung'][Math.floor(rnd() * 3)] };
   return { clubName: namaBot, short: kotaBot.slice(0,3).toUpperCase(),
     manager: mgrBot(saya.country,slot,saya.group), c1: warna[0], c2: warna[1],
     rating, slot, main: mainMaks, menang, seri, kalah: mainMaks - menang - seri,
-    gf, ga, poin: menang * 3 + seri, saya: false, onlineBaru: false };
+    gf, ga, poin: menang * 3 + seri, saya: false, onlineBaru: false,
+    formation: formasiBot, tactics: taktikBot };
 }
 function skorOtomatis(ratingSaya, ratingLawan, benih) {
   const rnd = acakTetap(benih);
@@ -592,7 +614,21 @@ function kekuatan(c){
   const fw=pakai.filter(p=>['FW','ST','LW','RW'].includes(p.pos)||['ST','LW','RW'].includes(p.posDetail));
   const df=pakai.filter(p=>['DF','GK'].includes(p.pos)||['CB','RB','LB','GK'].includes(p.posDetail));
   let serang=rata(fw.length?fw:pakai), bertahan=rata(df.length?df:pakai);
-  const gaya=String((c.tactics&&c.tactics.style)||'');
+  // Stamina starter ikut hitungan hasil.
+  const stamRata=pakai.reduce((x,p)=>x+(Number.isFinite(Number(p.stam))?Number(p.stam):85),0)/pakai.length;
+  const efekStam=Math.max(-2.5,Math.min(1,(stamRata-80)*0.06));
+  serang+=efekStam; bertahan+=efekStam;
+  // Chemistry pemain lokal, tier sama seperti tulisan di game.
+  const lokal=pakai.filter(p=>Number(p.country)===Number(c.country)).length;
+  if(lokal>=8){serang+=1;bertahan+=0.65}else if(lokal>=5){serang+=0.7;bertahan+=0.45}else if(lokal>=3){serang+=0.4;bertahan+=0.25}
+  // Taktik terkunci untuk laga ini menang atas taktik umum.
+  const taktik=(c.taktikKunci&&c.taktikKunci.tactics)||c.tactics||{};
+  const gaya=String(taktik.style||'');
+  const pressing=String(taktik.pressing||'');
+  if(/tinggi|high/i.test(pressing)){serang+=0.5;bertahan-=0.5}
+  if(/rendah|low/i.test(pressing)){bertahan+=0.5;serang-=0.5}
+  if(c.konferensi&&c.konferensi.pilihan==='berani')serang+=0.3;
+  if(c.konferensi&&c.konferensi.pilihan==='rendah')bertahan+=0.3;
   if(/serang|attack/i.test(gaya)){serang+=2;bertahan-=1.5;}
   if(/bertahan|defen/i.test(gaya)){bertahan+=2;serang-=1.5;}
   return{serang,bertahan};
@@ -647,7 +683,9 @@ function detailGol(saya,h,peserta){
       out.push({slot,klub:klub.clubName,pencetak:g.name,pos:g.posDetail||g.pos||'',assist:a?a.name:null,assistPos:a?(a.posDetail||a.pos||''):null});
     }
   });
-  return out;
+  const menit=out.map(()=>4+Math.floor(rnd()*87)).sort((x,y)=>x-y);
+  out.forEach((d,i)=>{d.menit=menit[i]});
+  return out.sort((x,y)=>x.menit-y.menit);
 }
 function hasilSampaiSekarang(saya){
   const jadwal=jadwalGrup(saya),semua=[];
@@ -663,6 +701,7 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
     b.country = (db.liga.clubs[req.nama] || {}).country ?? svSink.country ?? b.country;
     b.c1 = svSink.c1 || b.c1; b.c2 = svSink.c2 || b.c2; b.formation = svSink.formation || b.formation;
     b.pattern = svSink.pattern || b.pattern; b.tactics = svSink.tactics || b.tactics;
+    b.taktikKunci = (svSink.preview && svSink.preview.locked) || b.taktikKunci || null;
     b.squad = Array.isArray(svSink.squad) ? svSink.squad : b.squad;
     const terbaik = (b.squad || []).map(p => angka(p && p.rat)).sort((x, y) => y - x).slice(0, 11);
     b.rating = terbaik.length ? Math.round(terbaik.reduce((t, x) => t + x, 0) / terbaik.length) : angka(b.rating); }
@@ -680,7 +719,8 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
     c1: b.c1 || '#f5b942', c2: b.c2 || '#111827', rating: Math.min(99, angka(b.rating)),
     formation: b.formation || '4-3-3', pattern: b.pattern || 'polos', tactics: b.tactics || {},
     squad: Array.isArray(b.squad) ? b.squad.slice(0, 25).map(p => p && { ...p, rat: Math.min(99, angka(p.rat)) }) : [],
-    intip: lama ? lama.intip : undefined,
+    intip: lama ? lama.intip : undefined, taktikKunci: b.taktikKunci || null,
+    konferensi: lama ? lama.konferensi : undefined,
     season: musimGrup({ country: b.country, div, group }), week: Number(b.week) || 1, online: Date.now()
   };
   simpan();
@@ -737,7 +777,7 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
     const h = hasilSaya.find(x => x.pekan === pekan);
     return { pekan, jam, lawan: peserta[lw].clubName, lawanAsli: !!peserta[lw].nama, kandang,
       skor: h ? (h.kandang === saya.slot ? h.skor : [h.skor[1], h.skor[0]]) : null }; });
-  const aman = clubs.map(c => ({ ...publik(c), squad: c.squad, tactics: c.tactics }));
+  const aman = clubs.map(c => ({ ...publik(c), squad: (c.squad && c.squad.length) ? c.squad : skuadBot(saya, c.slot, c.rating || 50), tactics: c.tactics }));
   // Pratinjau laga berikutnya, semua dari data server.
   let pratinjau = null;
   if (berikut >= 0) {
@@ -748,11 +788,14 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
       const rata = (arr) => arr.length ? Math.round(arr.reduce((x,p)=>x+(Number(p.rat)||50),0)/arr.length) : (c.rating||50);
       const lini = (re) => rata(sq.filter(p => re.test(String(p.posDetail||p.pos||'').toUpperCase())));
       const gayaList = ['Penguasaan bola','Pressing tinggi','Serangan balik','Sayap lebar','Bertahan rapat'];
-      const gaya = (c.tactics && c.tactics.style) || gayaList[Math.floor(acakTetap('gaya|'+saya.country+'|'+saya.div+'|'+saya.group+'|'+slot)()*gayaList.length)];
+      const gayaMap = { menyerang: 'Serangan balik', seimbang: 'Penguasaan bola', bertahan: 'Bertahan rapat' };
+      const gaya = gayaMap[c.tactics && c.tactics.style] || (c.tactics && c.tactics.style) || gayaList[Math.floor(acakTetap('gaya|'+saya.country+'|'+saya.div+'|'+saya.group+'|'+slot)()*gayaList.length)];
       const formC = (clubs.find(x => x.slot === slot) || {}).form || [];
       return { clubName: c.clubName, short: c.short, posisi: pos, rating: c.rating || rata(sq),
         serangan: lini(/ST|LW|RW|FW/), tengah: lini(/CDM|CM|CAM|LM|RM|MF/), pertahanan: lini(/GK|CB|RB|LB|DF/),
-        gaya, form: formC.map(f => f.gf > f.ga ? 'M' : f.gf < f.ga ? 'K' : 'S') };
+        gaya, form: formC.map(f => f.gf > f.ga ? 'M' : f.gf < f.ga ? 'K' : 'S'),
+        stamina: Math.round(sq.filter(p=>p.starter).reduce((x,p)=>x+(Number.isFinite(Number(p.stam))?Number(p.stam):85),0)/Math.max(1,sq.filter(p=>p.starter).length)),
+        lokal: sq.filter(p=>p.starter&&Number(p.country)===Number(c.country)).length };
     };
     const rndW = acakTetap('wasit|' + saya.country + '|' + saya.div + '|' + saya.group + '|' + pekanB + '|' + Math.min(saya.slot,slotL) + '-' + Math.max(saya.slot,slotL));
     const nmW = MGR_NEGARA[saya.country] || MGR_NEGARA[0];
@@ -782,7 +825,8 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
     tandingBerikut: berikut >= 0 ? { pekan: berikut + 1, jam: jadwal[berikut],
       lawan: lawanBerikut.clubName, lawanAsli: !!lawanBerikut.nama,
       kandang: jadwalSaya[berikut].kandang } : null,
-    hasilTerakhir: hasilSaya.length ? { ...hasilSaya[hasilSaya.length - 1], pencetak: detailGol(saya, hasilSaya[hasilSaya.length - 1], peserta) } : null, jadwalSaya, pratinjau });
+    hasilTerakhir: hasilSaya.length ? { ...hasilSaya[hasilSaya.length - 1], pencetak: detailGol(saya, hasilSaya[hasilSaya.length - 1], peserta) } : null, jadwalSaya, pratinjau,
+    semuaHasil: semua.map(h => ({ pekan: h.pekan, kandang: h.kandang, tandang: h.tandang, skor: h.skor, namaKandang: h.namaKandang, namaTandang: h.namaTandang, pencetak: detailGol(saya, h, peserta) })) });
 });
 app.post('/api/liga/intip', cekToken, (req, res) => {
   const jenis = req.body && req.body.jenis;
@@ -816,7 +860,85 @@ app.get('/api/liga/statistik', cekToken, (req, res) => {
       ast[k2].jumlah++; }
   }));
   const urut = o => Object.values(o).sort((a,b)=>b.jumlah-a.jumlah||a.nama.localeCompare(b.nama)).slice(0,20);
-  res.json({ skor: urut(gol), assist: urut(ast), country: saya.country, div: saya.div, group: saya.group, season: musimGrup(saya) });
+  const gabung = {};
+  Object.values(gol).forEach(p => { gabung[p.nama+'|'+p.klub] = { ...p, gol:p.jumlah, assist:0 }; });
+  Object.values(ast).forEach(p => { const k=p.nama+'|'+p.klub;
+    if (!gabung[k]) gabung[k] = { ...p, gol:0, assist:p.jumlah }; else gabung[k].assist = p.jumlah; });
+  const semuaPemain = Object.values(gabung).map(p => ({ ...p, poin: p.gol*2 + p.assist }))
+    .sort((a,b)=>b.poin-a.poin||b.gol-a.gol);
+  const formasiXI = ['GK','RB','CB','CB','LB','CDM','CM','CAM','RW','ST','LW'];
+  const terpakai = new Set(), topXI = formasiXI.map(pos => {
+    const p = semuaPemain.find(x => !terpakai.has(x.nama+'|'+x.klub) && String(x.pos||'').toUpperCase() === pos)
+      || semuaPemain.find(x => !terpakai.has(x.nama+'|'+x.klub));
+    if (p) terpakai.add(p.nama+'|'+p.klub);
+    return p ? { pos, nama:p.nama, klub:p.klub, gol:p.gol, assist:p.assist } : { pos, nama:null };
+  });
+  res.json({ skor: urut(gol), assist: urut(ast), mvp: semuaPemain.slice(0,10), topXI, country: saya.country, div: saya.div, group: saya.group, season: musimGrup(saya) });
+});
+// ===== TRANSFER NPC: tawaran & harga dari server =====
+function hargaPemain(p){ const rat=Number(p.rat)||50, pot=Number(p.pot)||rat, umur=Number(p.age)||25;
+  return Math.max(10000, Math.round(Math.pow(Math.max(1,rat-35),2.2)*900*(1+Math.max(0,pot-rat)*0.04)*(umur<=23?1.25:umur>=32?0.55:1)/1000)*1000); }
+app.get('/api/transfer/tawaran-npc', cekToken, (req,res)=>{
+  const u=db.users[req.nama], saya=db.liga.clubs[req.nama];
+  if(!u||!u.save||!Array.isArray(u.save.squad)||!saya) return res.json({tawaran:null});
+  const hari=new Date().toISOString().slice(0,10);
+  const rnd=acakTetap('tawaran|'+req.nama+'|'+hari);
+  if(rnd()<0.35) return res.json({tawaran:null});
+  const kandidat=u.save.squad.filter(p=>p&&p.id&&!p.starter);
+  const pool=kandidat.length?kandidat:u.save.squad.filter(p=>p&&p.id);
+  if(!pool.length) return res.json({tawaran:null});
+  const p=pool[Math.floor(rnd()*pool.length)];
+  const peserta=pesertaGrup(saya).filter(c=>c.slot!==saya.slot);
+  const klub=peserta[Math.floor(rnd()*peserta.length)];
+  res.json({tawaran:{pemainId:p.id,nama:p.name,pos:p.posDetail||p.pos,rat:p.rat,
+    dari:klub.clubName,harga:Math.round(hargaPemain(p)*(0.85+rnd()*0.5)/1000)*1000,hari}});
+});
+app.post('/api/transfer/jual-npc', cekToken, (req,res)=>{
+  const u=db.users[req.nama];
+  if(!u||!u.save||!Array.isArray(u.save.squad)) return res.status(400).json({error:'Skuad tidak ada'});
+  const id=req.body&&req.body.pemainId;
+  const idx=u.save.squad.findIndex(p=>p&&p.id===id);
+  if(idx<0) return res.status(400).json({error:'Pemain tidak ada di skuad'});
+  if(u.save.squad.length<=14) return res.status(400).json({error:'Skuad terlalu tipis, minimal 14 pemain'});
+  const p=u.save.squad[idx], harga=hargaPemain(p);
+  u.save.squad.splice(idx,1);
+  kredit(u,0,0,0,harga); simpan();
+  res.json({ok:true,nama:p.name,harga,coins:akun(u).sah.coins});
+});
+// ===== SAHAM KLUB NPC =====
+app.get('/api/saham', cekToken, (req,res)=>{
+  const u=db.users[req.nama]; res.json({saham:(u&&u.saham)||null});
+});
+app.post('/api/saham/beli', cekToken, (req,res)=>{
+  const u=db.users[req.nama], saya=db.liga.clubs[req.nama];
+  if(!u||!saya) return res.status(400).json({error:'Klub belum terdaftar'});
+  if(u.saham) return res.status(400).json({error:'Jual saham klub sebelumnya dulu'});
+  const slot=Number(req.body&&req.body.slot);
+  const klub=pesertaGrup(saya)[slot];
+  if(!klub||slot===saya.slot||klub.nama) return res.status(400).json({error:'Klub itu tidak bisa dibeli sahamnya'});
+  const harga=Math.round((klub.rating||50)*(klub.rating||50)*4000/1000)*1000;
+  if(akun(u).sah.coins<harga) return res.status(400).json({error:'Coin tidak cukup. Butuh '+harga});
+  kredit(u,0,0,0,-harga);
+  u.saham={clubName:klub.clubName,short:klub.short,slot,harga,waktu:Date.now()};
+  simpan(); res.json({ok:true,saham:u.saham,coins:akun(u).sah.coins});
+});
+app.post('/api/saham/jual', cekToken, (req,res)=>{
+  const u=db.users[req.nama];
+  if(!u||!u.saham) return res.status(400).json({error:'Belum punya saham'});
+  const balik=Math.round(u.saham.harga*0.9);
+  kredit(u,0,0,0,balik); const nama=u.saham.clubName; u.saham=null; simpan();
+  res.json({ok:true,clubName:nama,balik,coins:akun(u).sah.coins});
+});
+// ===== KONFERENSI PERS: pilihan dicatat server, efek kecil ke laga =====
+app.post('/api/liga/konferensi', cekToken, (req,res)=>{
+  const saya=db.liga.clubs[req.nama];
+  if(!saya) return res.status(400).json({error:'Klub belum terdaftar'});
+  const pilihan=String((req.body&&req.body.pilihan)||'netral');
+  if(!['berani','netral','rendah'].includes(pilihan)) return res.status(400).json({error:'Pilihan tidak dikenal'});
+  const {jadwal}=hasilSampaiSekarang(saya);
+  const berikut=jadwal.findIndex(t=>t>Date.now());
+  saya.konferensi={kunci:musimGrup(saya)+'|'+(berikut+1),pilihan};
+  simpan(); res.json({ok:true,pilihan});
 });
 const HADIAH_MUSIM = [8000000,5000000,3000000,1500000,900000,550000,350000];
 app.post('/api/liga/hadiah-musim', cekToken, (req, res) => {
