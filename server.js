@@ -216,6 +216,202 @@ app.get('/api/save', cekToken, (req, res) => {
   res.json({ save: u.save });
 });
 
+
+// ===== MESIN KLUB SERVER: latihan, akademi, sponsor, fasilitas, misi,
+// keuangan laga, jual pemain, staff, kontrak dihitung SERVER dari perubahan
+// save. Angka coin/XP dari HP tidak dipercaya; HP cuma menampilkan. =====
+const MESIN = {
+  sponsor: { himbo:{bonus:1000000,weekly:260000}, sugapay:{bonus:500000,weekly:390000}, rva:{bonus:2500000,weekly:150000} },
+  fasilitas: {2:400000,3:800000,4:1400000,5:2200000,6:3400000,7:5000000,8:9000000,9:15000000,10:25000000},
+  misi: { debut:25000,menang5:50000,menang15:120000,menang30:250000,clean5:60000,unbeaten5:75000,unbeaten10:180000,
+    derby1:80000,derby3:200000,gol50:100000,fans75:60000,board75:60000,trofi1:200000,trofi3:400000,
+    fasilitas12:80000,fasilitas22:220000,bintang80:100000,wonder:90000,sponsor:30000,legenda1:70000,musim2:150000,
+    latihan:30000,taktik:20000,inbox:15000,pers:20000,energi:20000,fokus:25000,mood:30000,direksi:30000,hasil:40000 },
+  misiMingguanSponsor: 25000,
+  tv: [600000,450000,320000,220000,150000,100000,70000],
+  kb: [null,{exp:7,pemulihan:20,intens:-15},{exp:14,pemulihan:21,intens:-15},{exp:21,pemulihan:22,intens:-14},
+    {exp:28,pemulihan:23,intens:-14},{exp:35,pemulihan:24,intens:-13},{exp:42,pemulihan:25,intens:-13},
+    {exp:49,pemulihan:26,intens:-12},{exp:56,pemulihan:27,intens:-12},{exp:63,pemulihan:28,intens:-11},
+    {exp:70,pemulihan:29,intens:-11}],
+  oV:[[14,.86],[15,.9],[16,.94],[17,.98],[18,1.02],[19,1.04],[20,1.06],[21,1.1],[22,1.15],[23,1.2],[24,1.27],[25,1.35],[26,1.44],[27,1.5],[28,1.56],[29,1.63],[30,1.72],[31,1.83],[32,1.95],[33,2.09],[34,2.24],[35,2.42],[38,3],[42,3.9]],
+  aV:[[1,2],[2,1.78],[3,1.58],[4,1.42],[5,1.28],[6,1.16],[7,1.11],[8,1.08],[10,1.08],[12,1.04],[15,1],[18,.97],[20,.95],[25,.88],[30,.82],[35,.78],[45,.74]],
+  pV:[[30,.97],[55,.97],[60,.99],[65,1.01],[70,1.04],[75,1.08],[80,1.15],[83,1.2],[85,1.25],[88,1.31],[90,1.36],[93,1.45],[96,1.56],[99,1.68]]
+};
+function mesinInterp(t,x){ if(x<=t[0][0])return t[0][1]; for(let i=1;i<t.length;i++) if(x<=t[i][0]){const[a,b]=t[i-1],[c,d]=t[i];return b+(d-b)*(x-a)/(c-a);} return t[t.length-1][1]; }
+function mesinXpCost(p){ const age=Math.max(14,Math.min(45,Math.round(Number(p.age)||18)));
+  const ups=Object.values(p.attrUp||{}).reduce((a,v)=>a+Math.max(0,Math.floor(Number(v)||0)),0);
+  const gap=(Number(p.pot)||0)-((Number(p.rat)||0)+ups%4/4);
+  if((Number(p.rat)||0)>=(Number(p.pot)||0)) return 0;
+  return Math.max(1,Math.round(90*mesinInterp(MESIN.oV,age)*mesinInterp(MESIN.aV,Math.max(1,gap))*mesinInterp(MESIN.pV,Number(p.rat)||0))); }
+function mesinKlub(lama, sv, u) {
+  if (!lama || !lama.clubName || !u) return;
+  const A = v => Number(v) || 0;
+  let granted = 0;
+  const musimNaik = A(sv.season) > A(lama.season);
+  const lamaSquad = Array.isArray(lama.squad) ? lama.squad : [];
+  const svSquad = Array.isArray(sv.squad) ? sv.squad : [];
+  const lamaById = {}; lamaSquad.forEach(p => { if (p && p.id) lamaById[p.id] = p; });
+  const svIds = new Set(svSquad.map(p => p && p.id));
+
+  // --- Latihan: sesi baru dihitung server (XP, naik rating, stamina) ---
+  const trL = lama.training || {}, trB = sv.training || {};
+  const sesiL = trL.dayKey === trB.dayKey ? A(trL.sesi) : 0;
+  const dipilihBaru = (Array.isArray(trB.dipilih) ? trB.dipilih : []).slice(sesiL);
+  if (dipilihBaru.length && trB.dayKey) {
+    const kb = MESIN.kb[Math.max(1, Math.min(10, A((lama.facilities||{}).training) || 1))];
+    const base = { pemulihan:5, normal:12, intens:20 };
+    for (const intensitas of dipilihBaru.slice(0, 2)) {
+      if (!base[intensitas]) continue;
+      for (const p of svSquad) {
+        const lp = lamaById[p && p.id]; if (!lp || A(lp.inj) > 0) continue;
+        if (intensitas !== 'normal') p.stam = Math.max(0, Math.min(100, A(lp.stam) + kb[intensitas]));
+        if (A(lp.rat) >= A(lp.pot)) { p.xp = 0; continue; }
+        let gain = Math.max(1, Math.round(base[intensitas] * (1 + kb.exp/100) *
+          (A(lp.age) <= 21 ? 1.3 : A(lp.age) <= 25 ? 1 : A(lp.age) <= 29 ? .7 : .4) *
+          ((A(lp.pot)-A(lp.rat)) > 15 ? 1.2 : (A(lp.pot)-A(lp.rat)) >= 6 ? 1 : .7)));
+        if (A(lp.stam) < 30) gain = Math.max(1, Math.round(gain/2));
+        if ((A(sv.country) === 7 || A(sv.country) === 10) && A(lp.age) <= 23) gain = Math.max(1, Math.round(gain*1.3));
+        if (A(sv.expBoostUntil) > Date.now()) gain *= 2;
+        let xp = A(lp.xp) + gain, rat = A(lp.rat);
+        const cost = mesinXpCost(lp);
+        if (cost > 0 && xp >= cost && rat < A(lp.pot)) { xp -= cost; rat += 1; }
+        p.xp = rat >= A(lp.pot) ? 0 : xp; p.rat = rat;
+      }
+    }
+  }
+
+  // --- Keuangan laga: pekan hasil baru, tiket/sponsor/TV/gaji dari server ---
+  const resL = lama.res || {}, resB = sv.res || {};
+  const pekanBaru = musimNaik ? [] : Object.keys(resB).filter(k => !resL[k]);
+  for (const k of pekanBaru.slice(0, 3)) {
+    const stadium = Math.max(1, Math.min(10, A((lama.facilities||{}).stadium) || 1));
+    const div = Math.max(0, A(lama.div));
+    const tiketMaks = Math.round((6000 + stadium*2500) * .95 * (34 - div*3) / 1000) * 1000;
+    const tiketKlien = Math.max(0, A((sv.fin||{}).ticket) - A((lama.fin||{}).ticket));
+    const sp = MESIN.sponsor[lama.sponsor];
+    let sponsorPay = sp ? sp.weekly : 0;
+    if (A(lama.country) === 0 || A(lama.country) === 13) sponsorPay = Math.round(sponsorPay * 1.35);
+    const tv = (A(lama.country) === 2 || A(lama.country) === 12) ? MESIN.tv[Math.min(6, div)] : 0;
+    const gaji = lamaSquad.filter(p => p && !p.loanOut).reduce((a,p) => a + A(p.wage), 0);
+    granted += Math.min(tiketKlien, tiketMaks) + sponsorPay + tv - gaji;
+    // XP laga: starter maks +40, dihitung server dari hasil
+    const r = resB[k] || {}; const menang = A(r.gf) > A(r.ga);
+    for (const p of svSquad) { const lp = lamaById[p && p.id];
+      if (lp && lp.starter && A(lp.inj) === 0 && A(lp.rat) < A(lp.pot) && !dipilihBaru.length) {
+        let xp = A(lp.xp) + (menang ? 34 : A(r.gf) === A(r.ga) ? 26 : 20), rat = A(lp.rat);
+        const cost = mesinXpCost(lp);
+        if (cost > 0 && xp >= cost && rat < A(lp.pot)) { xp -= cost; rat += 1; }
+        p.xp = rat >= A(lp.pot) ? 0 : xp; p.rat = rat;
+      } }
+  }
+
+  // --- Sponsor baru: bonus tanda tangan dari tabel server ---
+  if (sv.sponsor && sv.sponsor !== lama.sponsor && MESIN.sponsor[sv.sponsor]) {
+    let bonus = MESIN.sponsor[sv.sponsor].bonus;
+    if (A(sv.country) === 0 || A(sv.country) === 13) bonus = Math.round(bonus * 1.35);
+    granted += bonus;
+  }
+
+  // --- Misi & pencapaian: klaim baru dibayar tabel server, sekali ---
+  const maxL = lama.max || {}, maxB = sv.max || {};
+  for (const grup of ['claimed','daily','weekly']) {
+    const lamaKeys = new Set(Object.keys(maxL[grup] || {}));
+    for (const key of Object.keys(maxB[grup] || {})) {
+      if (lamaKeys.has(key)) continue;
+      const id = key.includes('|') ? key.split('|').pop() : key;
+      granted += (grup === 'weekly' && id === 'sponsor') ? MESIN.misiMingguanSponsor : (MESIN.misi[id] || 0);
+    }
+  }
+
+  // --- Pemain keluar: jual cepat/tawaran langsung/lelang lokal dibayar
+  // server maks 90% nilai pasar pemain yang benar-benar hilang dari skuad.
+  // Pemain masuk pinjaman keluar: fee maks 15% nilai. ---
+  const finTransferDiff = Math.max(0, A((sv.fin||{}).transfer) - A((lama.fin||{}).transfer));
+  if (finTransferDiff > 0) {
+    let plafon = 0;
+    for (const p of lamaSquad) {
+      if (!p || !p.id) continue;
+      if (!svIds.has(p.id)) plafon += A(p.val) * .9;
+      else { const np = svSquad.find(x => x && x.id === p.id);
+        if (np && np.loanOut && !p.loanOut) plafon += A(p.val) * .15; }
+    }
+    const fameBaru = (Array.isArray(sv.fameClaims) ? sv.fameClaims.length : 0) -
+                     (Array.isArray(lama.fameClaims) ? lama.fameClaims.length : 0);
+    if (fameBaru > 0) plafon += fameBaru * 5000000;
+    if (musimNaik) plafon += 3500000; // hadiah Fame Pass awal musim
+    granted += Math.min(finTransferDiff, plafon);
+  }
+  // Hadiah akhir musim (prize) hanya saat musim berganti, plafon server
+  if (musimNaik) granted += Math.min(Math.max(0, A((sv.fin||{}).prize) - A((lama.fin||{}).prize)), 25000000);
+
+  // --- Fasilitas naik: biaya tabel server, kekurangan potong paksa ---
+  let biayaFasilitas = 0;
+  for (const k of ['stadium','training','academy','medical']) {
+    const lvL = A((lama.facilities||{})[k]) || 1, lvB = A((sv.facilities||{})[k]) || lvL;
+    if (lvB > lvL) biayaFasilitas += MESIN.fasilitas[Math.min(10, lvB)] || 0;
+  }
+
+  // --- Akademi: pemain muda baru hanya lahir saat musim berganti,
+  // rating/potensi/umur digenerate server dari level akademi ---
+  if (Array.isArray(sv.academy)) {
+    const lamaAkIds = new Set((Array.isArray(lama.academy) ? lama.academy : []).map(p => p && p.id));
+    if (!musimNaik) sv.academy = sv.academy.filter(p => p && lamaAkIds.has(p.id));
+    else {
+      const lv = Math.max(1, Math.min(10, A((lama.facilities||{}).academy) || 1));
+      let baru = 0;
+      for (const p of sv.academy) {
+        if (!p || lamaAkIds.has(p.id) || baru >= 2) continue;
+        baru++;
+        const basis = Math.round(54 + lv * 1.6);
+        p.rat = Math.max(40, Math.min(65, basis + Math.floor(Math.random()*9) - 4));
+        p.pot = Math.min(96, p.rat + 8 + Math.floor(Math.random()*18));
+        p.age = 16 + Math.floor(Math.random()*3);
+      }
+      sv.academy = sv.academy.filter(p => p && (lamaAkIds.has(p.id) || --baru >= -2));
+    }
+  }
+
+  // --- Agen bebas siluman: pemain baru bertanda agen bebas yang tidak
+  // lewat endpoint rekrut server dibuang (rekrut resmi sudah ada di save lama) ---
+  if (Array.isArray(sv.squad)) {
+    const pilihanId = u.pilihanAwal && u.pilihanAwal.id;
+    sv.squad = sv.squad.filter(p => {
+      if (!p || lamaById[p.id]) return true;
+      if ((p.freeAgentFrom || p.freeAgentCountry !== undefined) && p.id !== pilihanId &&
+          !(Array.isArray(u.agenBebasDiambil) && u.agenBebasDiambil.includes(String(p.id)))) return false;
+      return true;
+    });
+  }
+
+  // --- Umur, moral, kontrak: tidak bisa diubah bebas dari HP ---
+  for (const p of svSquad) {
+    const lp = lamaById[p && p.id]; if (!lp) continue;
+    if ('age' in p) p.age = musimNaik ? Math.min(45, A(lp.age) + 1) : A(lp.age);
+    if ('morale' in p) p.morale = Math.max(A(lp.morale) - 15, Math.min(A(lp.morale) + 15, A(p.morale)));
+    if ('contract' in p) p.contract = Math.max(0, Math.min(5, A(lp.contract) + 5, A(p.contract)));
+    if (!dipilihBaru.length && !pekanBaru.length && 'xp' in p)
+      p.xp = Math.min(A(p.xp), A(lp.xp) + 5);
+  }
+
+  // --- Staff: maks 2 per posisi (4 kalau Premium), selebihnya dibuang ---
+  const premium = A(sv.premiumUntil) > Date.now();
+  if (!premium) { sv.staff3 = null; sv.staff4 = null; }
+  for (const R of ['academy','fitness','psikolog','medical']) {
+    let isi = 0;
+    for (const wadah of ['staff','staff2','staff3','staff4']) {
+      if (sv[wadah] && sv[wadah][R]) { isi++; if (isi > (premium ? 4 : 2)) sv[wadah][R] = null; }
+    }
+  }
+
+  // --- Coin final: saldo lama + pemberian server - belanja terdeteksi.
+  // Kenaikan coin dari HP di luar pemberian server tidak diakui. ---
+  const coinsLama = A(lama.coins);
+  const belanja = Math.max(0, coinsLama - A(sv.coins));
+  const kurangFasilitas = Math.max(0, biayaFasilitas - belanja);
+  sv.coins = Math.max(0, coinsLama + granted - belanja - kurangFasilitas);
+  sv.__mesinGranted = granted;
+}
+
 // Simpan save ke server + VALIDASI: save dari HP tidak dipercaya mentah-mentah.
 // Nilai yang hanya boleh bertambah dari server (Fame Pass, Premium, item premium)
 // dikunci ke nilai lama di server. Diamond/coin boleh naik tapi dibatasi wajar
@@ -224,10 +420,12 @@ function validasiSave(lama, baru, u) {
   if (!baru || typeof baru !== 'object' || Array.isArray(baru)) return null;
   const sv = baru;
   const adaLama = lama && typeof lama === 'object' && lama.clubName;
+  if (adaLama && u) mesinKlub(lama, sv, u);
   const angka = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
   // Coin: awal 1,2 jt, naik maks 20 jt per simpan (hadiah musim/Fame Pass di bawah itu)
   const coinsLama = adaLama ? angka(lama.coins, 0) : 1200000;
-  if (u) {
+  if (sv.__mesinGranted !== undefined) { delete sv.__mesinGranted; }
+  else if (u) {
     if (!u.validasi) u.validasi = { waktu: Date.now(), pemain: {} };
     const hariIni = typeof hariWib === 'function' ? hariWib() : new Date().toISOString().slice(0,10);
     if (u.validasi.coinHari !== hariIni) { u.validasi.coinHari = hariIni; u.validasi.coinAwal = coinsLama; }
@@ -905,30 +1103,11 @@ app.post('/api/transfer/jual-npc', cekToken, (req,res)=>{
   kredit(u,0,0,0,harga); simpan();
   res.json({ok:true,nama:p.name,harga,coins:akun(u).sah.coins});
 });
-// ===== SAHAM KLUB NPC =====
-app.get('/api/saham', cekToken, (req,res)=>{
-  const u=db.users[req.nama]; res.json({saham:(u&&u.saham)||null});
-});
-app.post('/api/saham/beli', cekToken, (req,res)=>{
-  const u=db.users[req.nama], saya=db.liga.clubs[req.nama];
-  if(!u||!saya) return res.status(400).json({error:'Klub belum terdaftar'});
-  if(u.saham) return res.status(400).json({error:'Jual saham klub sebelumnya dulu'});
-  const slot=Number(req.body&&req.body.slot);
-  const klub=pesertaGrup(saya)[slot];
-  if(!klub||slot===saya.slot||klub.nama) return res.status(400).json({error:'Klub itu tidak bisa dibeli sahamnya'});
-  const harga=Math.round((klub.rating||50)*(klub.rating||50)*4000/1000)*1000;
-  if(akun(u).sah.coins<harga) return res.status(400).json({error:'Coin tidak cukup. Butuh '+harga});
-  kredit(u,0,0,0,-harga);
-  u.saham={clubName:klub.clubName,short:klub.short,slot,harga,waktu:Date.now()};
-  simpan(); res.json({ok:true,saham:u.saham,coins:akun(u).sah.coins});
-});
-app.post('/api/saham/jual', cekToken, (req,res)=>{
-  const u=db.users[req.nama];
-  if(!u||!u.saham) return res.status(400).json({error:'Belum punya saham'});
-  const balik=Math.round(u.saham.harga*0.9);
-  kredit(u,0,0,0,balik); const nama=u.saham.clubName; u.saham=null; simpan();
-  res.json({ok:true,clubName:nama,balik,coins:akun(u).sah.coins});
-});
+// ===== SAHAM KLUB: fitur dibatalkan, coin pembeli dibalikin full sekali jalan =====
+for (const u of Object.values(db.users)) {
+  if (u && u.saham) { if (!Array.isArray(u.kredit)) { u.kredit = []; u.kreditNo = 0; } kredit(u, 0, 0, 0, Number(u.saham.harga) || 0); u.saham = null; }
+}
+simpan();
 // ===== KONFERENSI PERS: pilihan dicatat server, efek kecil ke laga =====
 app.post('/api/liga/konferensi', cekToken, (req,res)=>{
   const saya=db.liga.clubs[req.nama];
