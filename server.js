@@ -222,7 +222,14 @@ app.get('/api/save', cekToken, (req, res) => {
 // keuangan laga, jual pemain, staff, kontrak dihitung SERVER dari perubahan
 // save. Angka coin/XP dari HP tidak dipercaya; HP cuma menampilkan. =====
 const MESIN = {
-  sponsor: { himbo:{bonus:1000000,weekly:260000}, sugapay:{bonus:500000,weekly:390000}, rva:{bonus:2500000,weekly:150000} },
+  sponsor: {
+    himbo:{bonus:1000000,weekly:180000,menang:20000,seri:8000,promosi:500000},
+    sugapay:{bonus:500000,weekly:150000,menang:60000,seri:20000,promosi:750000},
+    rva:{bonus:2500000,weekly:90000,menang:15000,seri:5000,promosi:2000000},
+    nusantara:{bonus:300000,weekly:160000,menang:15000,seri:6000,promosi:600000,setia:true},
+    garuda:{bonus:800000,weekly:230000,menang:5000,seri:2000,promosi:250000}
+  },
+  sponsorDiv: [2.6,2.25,1.95,1.68,1.45,1.22,1],
   fasilitas: {2:400000,3:800000,4:1400000,5:2200000,6:3400000,7:5000000,8:9000000,9:15000000,10:25000000},
   misi: { debut:25000,menang5:50000,menang15:120000,menang30:250000,clean5:60000,unbeaten5:75000,unbeaten10:180000,
     derby1:80000,derby3:200000,gol50:100000,fans75:60000,board75:60000,trofi1:200000,trofi3:400000,
@@ -308,7 +315,15 @@ function mesinKlub(lama, sv, u) {
     const tiketMaks = Math.round((6000 + stadium*2500) * .95 * (34 - div*3) / 1000) * 1000;
     const tiketKlien = Math.max(0, A((sv.fin||{}).ticket) - A((lama.fin||{}).ticket));
     const sp = MESIN.sponsor[lama.sponsor];
-    let sponsorPay = sp ? sp.weekly : 0;
+    const faktorDiv = MESIN.sponsorDiv[Math.min(6, div)];
+    let sponsorPay = sp ? Math.round(sp.weekly * faktorDiv) : 0;
+    if (sp && sp.setia && u.sponsorSejak && u.sponsorSejak.id === lama.sponsor) {
+      const musimSetia = Math.max(0, A(lama.season) - A(u.sponsorSejak.season));
+      sponsorPay = Math.round(sponsorPay * (1 + Math.min(0.3, musimSetia * 0.05)));
+    }
+    const rHasil = resB[k] || {};
+    if (sp && A(rHasil.gf) > A(rHasil.ga)) sponsorPay += Math.round(sp.menang * faktorDiv);
+    else if (sp && rHasil.gf !== undefined && A(rHasil.gf) === A(rHasil.ga)) sponsorPay += Math.round(sp.seri * faktorDiv);
     if (A(lama.country) === 0 || A(lama.country) === 13) sponsorPay = Math.round(sponsorPay * 1.35);
     const tv = (A(lama.country) === 2 || A(lama.country) === 12) ? MESIN.tv[Math.min(6, div)] : 0;
     const gaji = lamaSquad.filter(p => p && !p.loanOut).reduce((a,p) => a + A(p.wage), 0);
@@ -325,10 +340,20 @@ function mesinKlub(lama, sv, u) {
   }
 
   // --- Sponsor baru: bonus tanda tangan dari tabel server ---
-  if (sv.sponsor && sv.sponsor !== lama.sponsor && MESIN.sponsor[sv.sponsor]) {
+  if (sv.sponsor && !lama.sponsor && MESIN.sponsor[sv.sponsor]) {
     let bonus = MESIN.sponsor[sv.sponsor].bonus;
     if (A(sv.country) === 0 || A(sv.country) === 13) bonus = Math.round(bonus * 1.35);
     granted += bonus;
+    u.sponsorSejak = { id: sv.sponsor, season: A(sv.season) };
+  }
+  if (sv.sponsor && MESIN.sponsor[sv.sponsor] && (!u.sponsorSejak || u.sponsorSejak.id !== sv.sponsor))
+    u.sponsorSejak = { id: sv.sponsor, season: A(sv.season) };
+  // --- Bonus promosi sponsor: naik divisi saat musim berganti ---
+  if (musimNaik && A(sv.div) < A(lama.div) && MESIN.sponsor[lama.sponsor]) {
+    let bonusPromosi = Math.round(MESIN.sponsor[lama.sponsor].promosi *
+      MESIN.sponsorDiv[Math.min(6, Math.max(0, A(sv.div)))]);
+    if (A(lama.country) === 0 || A(lama.country) === 13) bonusPromosi = Math.round(bonusPromosi * 1.35);
+    granted += bonusPromosi;
   }
 
   // --- Misi & pencapaian: klaim baru dibayar tabel server, sekali ---
@@ -385,30 +410,28 @@ function mesinKlub(lama, sv, u) {
     if (lvB > lvL) biayaFasilitas += MESIN.fasilitas[Math.min(10, lvB)] || 0;
   }
 
-  // --- Akademi: pemain muda baru hanya lahir saat musim berganti,
-  // rating/potensi/umur digenerate server dari level akademi ---
+  // --- Akademi: 2 pemain muda dilahirkan SERVER saat musim berganti.
+  // Pemain akademi buatan HP dibuang; yang lama dipertahankan. ---
   if (Array.isArray(sv.academy)) {
-    const lamaAkIds = new Set((Array.isArray(lama.academy) ? lama.academy : []).map(p => p && p.id));
-    if (!musimNaik) sv.academy = sv.academy.filter(p => p && lamaAkIds.has(p.id));
-    else {
+    const lamaAk = Array.isArray(lama.academy) ? lama.academy : [];
+    const lamaAkIds = new Set(lamaAk.map(p => p && p.id));
+    sv.academy = sv.academy.filter(p => p && lamaAkIds.has(p.id));
+    if (musimNaik) {
       const lv = Math.max(1, Math.min(10, A((lama.facilities||{}).academy) || 1));
-      let baru = 0;
-      for (const p of sv.academy) {
-        if (!p || lamaAkIds.has(p.id) || baru >= 2) continue;
-        baru++;
-        const basis = Math.round(54 + lv * 1.6);
-        p.rat = Math.max(40, Math.min(65, basis + Math.floor(Math.random()*9) - 4));
+      const stafAk = lama.staffLevel && lama.staff && lama.staff.academy ? A(lama.staffLevel.academy) : -1;
+      for (let n = 0; n < 2; n++) {
+        const basis = Math.round(54 + lv * 1.6 + (stafAk >= 0 ? stafAk + 1 : 0));
+        const p = { id: 'ac-srv-' + A(sv.season) + '-' + n + '-' + Math.floor(Math.random()*99999),
+          rat: Math.max(40, Math.min(65, basis + Math.floor(Math.random()*9) - 4)),
+          age: 16 + Math.floor(Math.random()*3), stam: 100, morale: 70, contract: 3,
+          inj: 0, injSev: 0, susp: 0, yellows: 0, wait: 0, starter: false,
+          stats: { goals:0, assists:0, apps:0 }, joinedSeason: A(sv.season), joinedWeek: 1 };
         p.pot = Math.min(96, p.rat + 8 + Math.floor(Math.random()*18));
-        p.age = 16 + Math.floor(Math.random()*3);
         identitasServer(p);
+        p.val = Math.round(Math.pow(Math.max(1, p.rat - 35), 2) * 220);
+        p.wage = Math.max(500, Math.round(p.val * 0.004));
+        sv.academy.push(p);
       }
-      const lamaAkById = {};
-      (Array.isArray(lama.academy) ? lama.academy : []).forEach(p => { if (p && p.id) lamaAkById[p.id] = p; });
-      for (const p of sv.academy) {
-        const lp = p && lamaAkById[p.id];
-        if (lp) { p.name = lp.name; p.pos = lp.pos; p.posDetail = lp.posDetail; p.nat = lp.nat; }
-      }
-      sv.academy = sv.academy.filter(p => p && (lamaAkIds.has(p.id) || --baru >= -2));
     }
   }
 
@@ -1467,8 +1490,14 @@ app.get('/api/transfer/tawaran-npc', cekToken, (req,res)=>{
   const p=pool[Math.floor(rnd()*pool.length)];
   const peserta=pesertaGrup(saya).filter(c=>c.slot!==saya.slot);
   const klub=peserta[Math.floor(rnd()*peserta.length)];
-  res.json({tawaran:{pemainId:p.id,nama:p.name,pos:p.posDetail||p.pos,rat:p.rat,
-    dari:klub.clubName,harga:Math.round(hargaPemain(p)*(0.85+rnd()*0.5)/1000)*1000,hari}});
+  const hargaT = Math.round(hargaPemain(p)*(0.85+rnd()*0.5)/1000)*1000;
+  if (!db.tawaranNpc) db.tawaranNpc = {};
+  if (!db.tawaranNpc[req.nama] || db.tawaranNpc[req.nama].hari !== hari)
+    db.tawaranNpc[req.nama] = { pemainId:p.id, dari:klub.clubName, harga:hargaT,
+      cap:Math.round(hargaPemain(p)*(1.0+rnd()*0.25)/1000)*1000, hari };
+  const t = db.tawaranNpc[req.nama]; simpan();
+  res.json({tawaran:{pemainId:t.pemainId,nama:p.name,pos:p.posDetail||p.pos,rat:p.rat,
+    dari:t.dari,harga:t.harga,hari}});
 });
 app.post('/api/transfer/jual-npc', cekToken, (req,res)=>{
   const u=db.users[req.nama];
@@ -1627,8 +1656,6 @@ app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
   const u = db.users[req.nama]; akun(u);
   if (!u.save || !Array.isArray(u.save.squad)) return res.json({ ok: false, pesan: 'Save klub belum ada di server. Main sebentar lalu coba lagi.' });
   const b = req.body || {}, p = b.pemain || {};
-  const itemServerBebas = (typeof daftarMingguan === 'function') ? daftarMingguan(divPemain(req), 'bebas').find(x => x.id === String((b.pemain || {}).id)) : null;
-  if (itemServerBebas) Object.assign(p, itemServerBebas.player);
   const rat = Math.floor(angka(p.rat)), age = Math.floor(angka(p.age)), pot = Math.floor(angka(p.pot));
   if (!p.id || !p.name || !(rat >= 30 && rat <= 85) || !(age >= 14 && age <= 45) || !(pot >= rat && pot <= 90))
     return res.json({ ok: false, pesan: 'Data pemain agen bebas tidak valid.' });
@@ -1641,15 +1668,13 @@ app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
   if (!dariTimB) {
     const musimS = Math.max(1, Math.floor(angka(u.save.season, 1)));
     const pekanS = Math.max(1, Math.floor(angka(u.save.week, 1)));
-    const cocok = !!itemServerBebas || (mId && Number(mId[3]) < 6 &&
+    const cocok = mId && Number(mId[3]) < 6 &&
       ((Number(mId[1]) === musimS && Math.abs(Number(mId[2]) - pekanS) <= 1) ||
-       (Number(mId[1]) === musimS - 1 && Number(mId[2]) >= 29)));
+       (Number(mId[1]) === musimS - 1 && Number(mId[2]) >= 29));
     if (!cocok) return res.json({ ok: false, pesan: 'Pemain ini tidak ada di daftar agen bebas pekan ini.' });
     if (rat > MF[divS] + 12) return res.json({ ok: false, pesan: 'Rating pemain ini di atas batas daftar agen bebas divisimu.' });
     if (age >= 24 && pot > rat + 6) return res.json({ ok: false, pesan: 'Potensi pemain ini tidak cocok dengan daftar agen bebas.' });
   }
-  if (db.pasar && db.pasar.bebasDiambil[String(p.id)] && db.pasar.bebasDiambil[String(p.id)] !== req.nama)
-    return res.json({ ok: false, pesan: 'Pemain ini sudah direkrut klub lain.' });
   if ((u.save.squad || []).filter(x => x && !x.loanOut).length >= 25)
     return res.json({ ok: false, pesan: 'Skuad penuh (25). Jual pemain dulu.' });
   u.agenBebasDiambil = u.agenBebasDiambil || [];
@@ -1721,8 +1746,9 @@ function pemainPasar(rnd, div, id, nat) {
 }
 function klubNpcPasar(rnd, country, div) {
   const slot = Math.floor(rnd() * 16);
-  const bot = klubBot({ country, div, group: 0 }, slot, 0, pekanGlobal().musim);
-  return { name: bot.clubName, ref: { country, div, idx: slot } };
+  const peserta = pesertaGrup({ country, div, group: 0 });
+  const klub = peserta[slot];
+  return { name: klub.clubName, ref: { country, div, idx: slot } };
 }
 function buatBatch(div, no) {
   const { musim, pekan } = pekanGlobal();
@@ -1885,6 +1911,470 @@ app.post('/api/pasar/pinjam', cekToken, (req, res) => {
   feedPasar(((u.save || {}).clubName || req.nama) + ' meminjam ' + item.player.name + ' dari ' + item.seller + '.', 'transfer');
   simpan();
   res.json({ ok: true, pesan: item.player.name + ' dipinjam semusim dari ' + item.seller + '. Biaya ' + item.loanFee.toLocaleString('id-ID') + ' Coin dipotong server.' });
+});
+
+
+// ===== CHAT PRIBADI ANTAR MANAGER ASLI =====
+if (!db.chatPribadi) db.chatPribadi = {};
+function kunciChat(a, b) { return [a, b].sort().join('|'); }
+function cariAkun(target) {
+  const t = String(target || '').trim().toLowerCase();
+  return Object.keys(db.users).find(n => n.toLowerCase() === t ||
+    (((db.users[n].save || {}).manager || '').toLowerCase() === t)) || null;
+}
+app.get('/api/chat-pribadi', cekToken, (req, res) => {
+  const ke = cariAkun(req.query.ke);
+  if (!ke) return res.json({ pesan: [] });
+  const daftar = db.chatPribadi[kunciChat(req.nama, ke)] || [];
+  res.json({ pesan: daftar.slice(-80).map(m => ({ teks: m.teks, ts: m.ts, me: m.dari === req.nama })) });
+});
+app.post('/api/chat-pribadi', cekToken, (req, res) => {
+  const ke = cariAkun((req.body || {}).ke);
+  const teks = String((req.body || {}).teks || '').trim().slice(0, 300);
+  if (!ke || ke === req.nama) return res.json({ ok: false, pesan: 'Manager tidak ditemukan.' });
+  if (!teks) return res.json({ ok: false });
+  const u = db.users[req.nama]; temanInit(u);
+  if (!u.teman.includes(ke)) return res.json({ ok: false, pesan: 'Chat pribadi hanya untuk kawan yang sudah diterima.' });
+  const k = kunciChat(req.nama, ke);
+  db.chatPribadi[k] = [...(db.chatPribadi[k] || []), { dari: req.nama, teks, ts: Date.now() }].slice(-200);
+  simpan(); res.json({ ok: true });
+});
+
+// ===== STAFF CLUB: kandidat, rekrut, pecat dari server =====
+const STAFF_ROLE = [['academy','Pencari Bakat'],['fitness','Fisik'],['psikolog','Psikolog'],['medical','Fisioterapis']];
+const STAFF_LEVEL = [['Pemula',50000,5000],['Senior',200000,20000],['Profesional',600000,60000],['Elite',2500000,250000],['Legend',5000000,500000]];
+function kandidatStaff(nama) {
+  const { musim, pekan } = pekanGlobal();
+  const dipakai = new Set();
+  const out = [];
+  STAFF_ROLE.forEach(([role, roleLabel]) => {
+    STAFF_LEVEL.forEach(([level, cost, gaji], levelIdx) => {
+      const rnd = acakTetap('staff|' + nama + '|' + musim + '|' + pekan + '|' + role + '|' + levelIdx);
+      let name = '';
+      for (let c = 0; c < 80; c++) {
+        const indo = rnd() < 0.3;
+        const A_ = indo ? NAMA_INDO_A : NAMA_ASING_A, B_ = indo ? NAMA_INDO_B : NAMA_ASING_B;
+        name = A_[Math.floor(rnd() * A_.length)] + ' ' + B_[Math.floor(rnd() * B_.length)];
+        if (!dipakai.has(name)) break;
+      }
+      dipakai.add(name);
+      out.push({ role, roleLabel, level, levelIdx, cost, gaji, name });
+    });
+  });
+  return out;
+}
+app.get('/api/staff/kandidat', cekToken, (req, res) => {
+  res.json({ kandidat: kandidatStaff(req.nama) });
+});
+app.post('/api/staff/rekrut', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok: false, pesan: 'Save klub belum ada di server.' });
+  const b = req.body || {};
+  const k = kandidatStaff(req.nama).find(x => x.role === b.role && x.levelIdx === Math.floor(Number(b.levelIdx)));
+  if (!k) return res.json({ ok: false, pesan: 'Kandidat staff tidak ada di daftar pekan ini.' });
+  const sv = u.save;
+  sv.staff = sv.staff || {}; sv.staffLevel = sv.staffLevel || {};
+  const kursi = [null, 'staff2', 'staff3', 'staff4'];
+  const levelAda = [];
+  if (sv.staff[k.role]) levelAda.push(sv.staffLevel[k.role]);
+  kursi.slice(1).forEach(key => { if (sv[key] && sv[key][k.role]) levelAda.push(sv[key][k.role].level); });
+  if (levelAda.includes(k.levelIdx)) return res.json({ ok: false, pesan: 'Staff level ' + k.level + ' sudah ada di posisi ini.' });
+  const kap = (u.sah.premium > Date.now()) ? 4 : 2;
+  const terisi = (sv.staff[k.role] ? 1 : 0) + kursi.slice(1).filter(key => sv[key] && sv[key][k.role]).length;
+  if (terisi >= kap) return res.json({ ok: false, pesan: 'Kursi staff posisi ini penuh (' + kap + '). Pecat satu dulu.' });
+  if ((u.sah.coins || 0) < k.cost) return res.json({ ok: false, pesan: 'Coin tidak cukup untuk merekrut staff ini.' });
+  if (!sv.staff[k.role]) { sv.staff[k.role] = k.name; sv.staffLevel[k.role] = k.levelIdx; }
+  else {
+    const key = kursi.slice(1).find(key => !(sv[key] && sv[key][k.role]));
+    sv[key] = sv[key] || {}; sv[key][k.role] = { name: k.name, level: k.levelIdx };
+  }
+  kredit(u, 0, 0, 0, -k.cost); simpan();
+  res.json({ ok: true, pesan: k.name + ' resmi jadi staff ' + k.roleLabel + ' level ' + k.level + '.' });
+});
+app.post('/api/staff/pecat', cekToken, (req, res) => {
+  const u = db.users[req.nama];
+  if (!u.save) return res.json({ ok: false, pesan: 'Save klub belum ada di server.' });
+  const b = req.body || {}, sv = u.save;
+  sv.staff = sv.staff || {}; sv.staffLevel = sv.staffLevel || {};
+  const kursi = Math.max(1, Math.min(4, Math.floor(Number(b.kursi) || 1)));
+  if (kursi === 1) {
+    if (!sv.staff[b.role]) return res.json({ ok: false, pesan: 'Kursi ini kosong.' });
+    const nama = sv.staff[b.role];
+    delete sv.staff[b.role]; delete sv.staffLevel[b.role];
+    (sv.legends || []).forEach(lg => { if (lg && lg.name === nama && lg.role === b.role) delete lg.role; });
+    if (sv.staff2 && sv.staff2[b.role]) {
+      sv.staff[b.role] = sv.staff2[b.role].name; sv.staffLevel[b.role] = sv.staff2[b.role].level;
+      delete sv.staff2[b.role];
+    }
+    simpan(); return res.json({ ok: true, pesan: nama + ' dipecat.' });
+  }
+  const key = 'staff' + kursi;
+  if (!sv[key] || !sv[key][b.role]) return res.json({ ok: false, pesan: 'Kursi ini kosong.' });
+  const nama = sv[key][b.role].name; delete sv[key][b.role];
+  (sv.legends || []).forEach(lg => { if (lg && lg.name === nama && lg.role === b.role) delete lg.role; });
+  simpan(); res.json({ ok: true, pesan: nama + ' dipecat.' });
+});
+
+// ===== TAWARAN NPC: disimpan dan diselesaikan server =====
+if (!db.tawaranNpc) db.tawaranNpc = {};
+app.post('/api/transfer/tawaran-jawab', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  const t = db.tawaranNpc[req.nama];
+  const b = req.body || {};
+  if (!t || t.pemainId !== b.pemainId) return res.json({ ok: false, pesan: 'Tawaran ini sudah tidak berlaku.' });
+  if (b.aksi === 'tolak') { delete db.tawaranNpc[req.nama]; simpan(); return res.json({ ok: true, pesan: 'Tawaran ditolak.' }); }
+  if (b.aksi === 'nego') {
+    const minta = Math.floor(Number(b.minta) || 0);
+    if (minta <= t.harga) return res.json({ ok: false, pesan: 'Minta di atas tawaran sekarang.' });
+    if (minta <= t.cap) { t.harga = minta; simpan(); return res.json({ ok: true, diterima: true, harga: minta, pesan: t.dari + ' setuju di ' + minta.toLocaleString('id-ID') + ' Coin. Terima untuk menjual.' }); }
+    const balas = Math.round((t.harga + Math.min(minta, t.cap)) / 2 / 1000) * 1000;
+    if (balas > t.harga) { t.harga = balas; simpan(); return res.json({ ok: true, diterima: false, harga: balas, pesan: t.dari + ' naik ke ' + balas.toLocaleString('id-ID') + ' Coin.' }); }
+    delete db.tawaranNpc[req.nama]; simpan();
+    return res.json({ ok: true, mundur: true, pesan: t.dari + ' mundur, terlalu mahal.' });
+  }
+  // terima
+  const idx = (u.save.squad || []).findIndex(p => p && p.id === t.pemainId);
+  if (idx < 0) { delete db.tawaranNpc[req.nama]; simpan(); return res.json({ ok: false, pesan: 'Pemainnya sudah tidak ada di skuad.' }); }
+  if (u.save.squad.length <= 14) return res.json({ ok: false, pesan: 'Skuad terlalu tipis, minimal 14 pemain.' });
+  const p = u.save.squad[idx];
+  u.save.squad.splice(idx, 1);
+  const bersih = Math.round(t.harga * 0.95);
+  delete db.tawaranNpc[req.nama];
+  kredit(u, 0, 0, 0, bersih); simpan();
+  res.json({ ok: true, pesan: p.name + ' terjual ke ' + t.dari + '. Kamu menerima ' + bersih.toLocaleString('id-ID') + ' Coin setelah komisi 5%.' });
+});
+
+
+// ===== LEGENDA JADI STAFF, SPONSOR, FASILITAS: server =====
+app.post('/api/staff/legenda', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {}, sv = u.save;
+  const lg = (sv.legends || []).find(x => x && x.name === b.nama && !x.role);
+  if (!lg) return res.json({ ok:false, pesan:'Legenda itu tidak ada atau sudah jadi staff.' });
+  if (!['academy','fitness','psikolog','medical'].includes(b.role))
+    return res.json({ ok:false, pesan:'Posisi staff tidak dikenal.' });
+  sv.staff = sv.staff || {}; sv.staffLevel = sv.staffLevel || {};
+  const kap = (u.sah.premium > Date.now()) ? 4 : 2;
+  const terisi = (sv.staff[b.role] ? 1 : 0) +
+    ['staff2','staff3','staff4'].filter(k => sv[k] && sv[k][b.role]).length;
+  if (terisi >= kap) return res.json({ ok:false, pesan:'Posisi itu penuh ' + kap + '/' + kap + '. Pecat 1 dulu.' });
+  if ((u.sah.coins || 0) < 750000) return res.json({ ok:false, pesan:'Butuh 750.000 Coin untuk merekrut legenda.' });
+  if (!sv.staff[b.role]) { sv.staff[b.role] = lg.name; delete sv.staffLevel[b.role]; }
+  else {
+    const key = ['staff2','staff3','staff4'].find(k => !(sv[k] && sv[k][b.role]));
+    sv[key] = sv[key] || {}; sv[key][b.role] = { name: lg.name, level: null };
+  }
+  lg.role = b.role;
+  kredit(u, 0, 0, 0, -750000); simpan();
+  res.json({ ok:true, pesan: lg.name + ' resmi jadi staff.' });
+});
+app.post('/api/sponsor/pilih', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const id = String((req.body || {}).id || '');
+  const sp = MESIN.sponsor[id];
+  if (!sp) return res.json({ ok:false, pesan:'Sponsor tidak dikenal.' });
+  if (u.save.sponsor) return res.json({ ok:false, pesan:'Kontrak sponsor aktif sampai akhir musim.' });
+  let bonus = sp.bonus;
+  const country = Number(u.save.country) || 0;
+  if (country === 0 || country === 13) bonus = Math.round(bonus * 1.35);
+  u.save.sponsor = id;
+  u.save.fin = u.save.fin || {}; u.save.fin.sponsor = (Number(u.save.fin.sponsor) || 0) + bonus;
+  u.sponsorSejak = { id, season: Number(u.save.season) || 1 };
+  kredit(u, 0, 0, 0, bonus); simpan();
+  res.json({ ok:true, pesan:'Kontrak ditandatangani! Bonus ' + bonus.toLocaleString('id-ID') + ' Coin diterima.' });
+});
+app.post('/api/fasilitas/naik', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const id = String((req.body || {}).id || '');
+  if (!['stadium','training','academy','medical'].includes(id))
+    return res.json({ ok:false, pesan:'Fasilitas tidak dikenal.' });
+  u.save.facilities = u.save.facilities || {};
+  const lv = Math.max(1, Math.min(10, Number(u.save.facilities[id]) || 1));
+  if (lv >= 10) return res.json({ ok:false, pesan:'Fasilitas ini sudah level maksimal.' });
+  const biaya = MESIN.fasilitas[lv + 1];
+  if ((u.sah.coins || 0) < biaya)
+    return res.json({ ok:false, pesan:'Uang klub belum cukup. Butuh ' + biaya.toLocaleString('id-ID') + ' Coin.' });
+  u.save.facilities[id] = lv + 1;
+  kredit(u, 0, 0, 0, -biaya); simpan();
+  res.json({ ok:true, pesan:'Fasilitas naik ke level ' + (lv + 1) + '.' });
+});
+
+// ===== SISA LOKAL: latihan, janji peran, fisio, akademi, pinjam NPC, pindah negara =====
+app.post('/api/latihan/sesi', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save || !Array.isArray(u.save.squad)) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const intensitas = String((req.body || {}).intensitas || '');
+  const tabel = { pemulihan:{ label:'Pemulihan', base:5 }, normal:{ label:'Normal', base:12 }, intens:{ label:'Intens', base:20 } };
+  if (!tabel[intensitas]) return res.json({ ok:false, pesan:'Pilih intensitas dulu.' });
+  const hari = hariJakarta();
+  const premium = (u.sah.premium || 0) > Date.now();
+  let tr = u.save.training;
+  if (!tr || tr.dayKey !== hari) tr = { dayKey:hari, sesi:0, dipilih:[], done:false };
+  if (tr.done || (tr.sesi || 0) >= (premium ? 2 : 1))
+    return res.json({ ok:false, pesan:'Latihan hari ini sudah selesai. Berikutnya besok.' });
+  if ((tr.dipilih || []).includes(intensitas))
+    return res.json({ ok:false, pesan:tabel[intensitas].label + ' sudah dipilih hari ini, pilih yang lain.' });
+  const lv = Math.max(1, Math.min(10, angka((u.save.facilities || {}).training, 1)));
+  const kb = MESIN.kb[lv];
+  const stamDelta = intensitas === 'pemulihan' ? kb.pemulihan : intensitas === 'intens' ? kb.intens : 0;
+  const naik = [], gains = {};
+  for (const p of u.save.squad) {
+    if (!p || p.loanOut || angka(p.inj, 0) > 0) continue;
+    p.stam = Math.max(0, Math.min(100, angka(p.stam, 100) + stamDelta));
+    if (angka(p.rat, 0) >= angka(p.pot, 0)) { p.xp = 0; continue; }
+    let gain = tabel[intensitas].base + lv * 2;
+    if (angka(p.age, 99) <= 23) gain = Math.round(gain * 1.2);
+    if (angka(u.save.expBoostUntil, 0) > Date.now()) gain *= 2;
+    gains[p.id] = gain;
+    p.xp = angka(p.xp, 0) + gain;
+    const cost = mesinXpCost(p);
+    if (cost > 0 && p.xp >= cost && p.rat < p.pot) { p.xp -= cost; p.rat += 1; naik.push(p.name); }
+  }
+  tr.sesi = (tr.sesi || 0) + 1;
+  tr.dipilih = [...(tr.dipilih || []), intensitas];
+  tr.done = tr.sesi >= (premium ? 2 : 1);
+  tr.intensity = intensitas; tr.selected = tr.done ? intensitas : null;
+  tr.stamDelta = stamDelta; tr.gains = gains; tr.dayKey = hari;
+  u.save.training = tr; simpan();
+  res.json({ ok:true, pesan:'Latihan ' + tabel[intensitas].label + ' selesai.' +
+    (naik.length ? ' ' + naik.length + ' pemain naik kemampuan: ' + naik.join(', ') + '.' : ' Progres XP tersimpan.') });
+});
+app.post('/api/pemain/janji-peran', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save || !Array.isArray(u.save.squad)) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {};
+  const p = u.save.squad.find(x => x && String(x.id) === String(b.pemainId));
+  if (!p) return res.json({ ok:false, pesan:'Pemain tidak ada di skuad.' });
+  if (p.loanOut) return res.json({ ok:false, pesan:p.name + ' sedang dipinjamkan.' });
+  if (p.promiseRole && angka(p.promiseRole.season, 0) === angka(u.save.season, 1))
+    return res.json({ ok:false, pesan:'Peran ' + p.name + ' sudah dijanjikan musim ini.' });
+  const role = b.role === 'starter' ? 'starter' : 'rotasi';
+  p.promiseRole = { role, season:u.save.season, fromWeek:Math.min(u.save.week || 1, 22), status:'active', log:[] };
+  p.morale = Math.max(20, Math.min(99, angka(p.morale, 60) + 8));
+  simpan();
+  res.json({ ok:true, pesan:'Janji peran ' + (role === 'starter' ? 'Starter' : 'Rotasi') + ' untuk ' + p.name + '. Moral +8.' });
+});
+app.post('/api/pemain/fisio-kilat', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const semua = [...(u.save.squad || []), ...(u.save.academy || [])];
+  const p = semua.find(x => x && String(x.id) === String((req.body || {}).pemainId));
+  if (!p || !(angka(p.inj, 0) > 0)) return res.json({ ok:false, pesan:'Pemain ini tidak sedang cedera.' });
+  if (p.physioUsed) return res.json({ ok:false, pesan:'Fisioterapi kilat sudah dipakai untuk cedera ini.' });
+  const biaya = Math.max(5, Math.min(50, 5 + angka(p.injSev, 1) * 5 + Math.floor(angka(p.inj, 0) / 2)));
+  if ((u.sah.gems || 0) < biaya)
+    return res.json({ ok:false, pesan:'Diamond tidak cukup. Butuh ' + biaya + ' Diamond.' });
+  p.physioUsed = true;
+  p.inj = Math.floor(angka(p.inj, 0) / 2);
+  if (p.inj === 0) { p.injType = null; p.injSev = 0; p.forced = false; }
+  kredit(u, -biaya, 0, 0, 0); simpan();
+  res.json({ ok:true, pesan:p.inj === 0 ? p.name + ' pulih! Fisioterapi kilat -' + biaya + ' Diamond.'
+    : 'Sisa cedera ' + p.name + ' jadi ~' + p.inj + ' pekan. Fisioterapi kilat -' + biaya + ' Diamond.' });
+});
+app.post('/api/akademi/promosi', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save || !Array.isArray(u.save.academy)) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const idx = u.save.academy.findIndex(x => x && String(x.id) === String((req.body || {}).pemainId));
+  if (idx < 0) return res.json({ ok:false, pesan:'Pemain tidak ada di akademi.' });
+  if (((u.save.squad) || []).filter(x => x && !x.loanOut).length >= 25)
+    return res.json({ ok:false, pesan:'Skuad penuh. Jual pemain dulu.' });
+  const p = u.save.academy.splice(idx, 1)[0];
+  p.starter = false; p.wait = 0; p.contract = Math.max(angka(p.contract, 0), 3);
+  p.apps = 0; p.clubApps = 0;
+  p.joinedSeason = u.save.season; p.joinedWeek = Math.min(u.save.week || 1, 22);
+  if (!Array.isArray(u.save.squad)) u.save.squad = [];
+  u.save.squad.push(p); simpan();
+  res.json({ ok:true, pesan:p.name + ' dipromosikan ke skuad utama.' });
+});
+app.post('/api/akademi/lepas', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save || !Array.isArray(u.save.academy)) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const p = u.save.academy.find(x => x && String(x.id) === String((req.body || {}).pemainId));
+  if (!p) return res.json({ ok:false, pesan:'Pemain tidak ada di akademi.' });
+  u.save.academy = u.save.academy.filter(x => x !== p); simpan();
+  res.json({ ok:true, pesan:p.name + ' dilepas dari akademi.' });
+});
+app.post('/api/transfer/pinjam-klub', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {}, asal = b.pemain || {};
+  if (!asal.name || !asal.pos) return res.json({ ok:false, pesan:'Data pemain tidak lengkap.' });
+  if (angka(asal.inj, 0) > 0) return res.json({ ok:false, pesan:asal.name + ' sedang cedera, tidak bisa dipinjam.' });
+  const wonder = angka(asal.age, 99) <= 21 && angka(asal.pot, 0) >= 88;
+  if (wonder && asal.starter) return res.json({ ok:false, pesan:'Klub asal tidak mau meminjamkan wonderkid starter-nya.' });
+  if (asal.starter && b.durasi === 'half')
+    return res.json({ ok:false, pesan:'Starter hanya dilepas untuk pinjaman 1 musim penuh.' });
+  if (((u.save.squad) || []).filter(x => x && !x.loanOut).length >= 25)
+    return res.json({ ok:false, pesan:'Skuad penuh. Jual pemain dulu.' });
+  const div = Math.max(0, Math.min(6, angka(u.save.div, 6)));
+  const batasRat = [92, 88, 84, 80, 76, 72, 68][div];
+  const rat = Math.max(30, Math.min(batasRat, angka(asal.rat, 50)));
+  const pot = Math.max(rat, Math.min(99, angka(asal.pot, rat)));
+  const pemain = { ...asal, rat, pot, id:'p-' + Date.now() + Math.floor(Math.random()*999),
+    originId:asal.id || null, starter:false, listed:false, loanOut:false, loan:true,
+    apps:0, clubApps:0, joinedSeason:u.save.season, joinedWeek:Math.min(u.save.week || 1, 22),
+    loanFromClub:String(b.klubAsal || 'Klub NPC').slice(0, 60) };
+  pemain.val = nilaiPemainSrv(pemain);
+  let fee = Math.round(pemain.val * (b.durasi === 'half' ? 0.05 : 0.08) *
+    (asal.starter ? 1.4 : 1) * (wonder ? 1.3 : 1));
+  if (b.opsiBeli) {
+    fee += Math.round(fee * 0.25);
+    pemain.loanBuyOption = Math.round(pemain.val * (wonder ? 1.15 : pot >= 85 ? 1.08 : asal.starter ? 1.05 : angka(asal.age,0) >= 30 ? 0.92 : 1));
+  } else pemain.loanBuyOption = null;
+  if (b.durasi === 'half') pemain.loanReturnWeek = Math.min(23, angka(u.save.week, 1) + 11);
+  if ((u.sah.coins || 0) < fee)
+    return res.json({ ok:false, pesan:'Coin tidak cukup. Biaya pinjam ' + fee.toLocaleString('id-ID') + '.' });
+  if (!Array.isArray(u.save.squad)) u.save.squad = [];
+  u.save.squad.push(pemain);
+  u.masukNo = (u.masukNo || 0) + 1;
+  u.masuk = [...(u.masuk || []), { no:u.masukNo, pemain }].slice(-100);
+  u.save.fin = u.save.fin || {}; u.save.fin.transfer = (Number(u.save.fin.transfer) || 0) - fee;
+  kredit(u, 0, 0, 0, -fee); simpan();
+  res.json({ ok:true, pesan:pemain.name + ' resmi dipinjam dari ' + pemain.loanFromClub +
+    ' seharga ' + fee.toLocaleString('id-ID') + ' Coin.' });
+});
+app.post('/api/klub/pindah-negara', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const tujuan = Math.floor(angka((req.body || {}).negara, -1));
+  if (tujuan < 0 || tujuan > 15) return res.json({ ok:false, pesan:'Negara tujuan tidak dikenal.' });
+  if (tujuan === angka(u.save.country, 0)) return res.json({ ok:false, pesan:'Itu negara klubmu sekarang.' });
+  if (!(angka(u.save.week, 1) > 30))
+    return res.json({ ok:false, pesan:'Pindah negara hanya bisa di jeda akhir musim.' });
+  const biaya = angka(u.save.countryMoves, 0) === 0 ? 0 : 100;
+  if ((u.sah.gems || 0) < biaya)
+    return res.json({ ok:false, pesan:'Diamond tidak cukup. Pindah berikutnya 100 Diamond.' });
+  u.save.countryMoves = angka(u.save.countryMoves, 0) + 1;
+  u.save.country = tujuan; u.save.div = 6;
+  u.save.slot = Math.floor(Math.random() * 16);
+  u.save.res = {}; u.save.teamBDiv = 6;
+  const klub = db.liga && db.liga.clubs && db.liga.clubs[req.nama];
+  if (klub) { klub.country = tujuan; klub.div = 6; klub.group = 0; klub.slot = u.save.slot; }
+  if (biaya) kredit(u, -biaya, 0, 0, 0);
+  simpan();
+  res.json({ ok:true, pesan:'Klubmu pindah negara dan mulai lagi dari Divisi 7.' +
+    (biaya ? ' Biaya 100 Diamond.' : ' Pindah pertama gratis.') });
+});
+
+// ===== SISA TERAKHIR: fokus tim, item EXP, rival, pers, latih posisi =====
+function lifeSrv(sv) {
+  sv.life = sv.life || {};
+  if (typeof sv.life.fans !== 'number') sv.life.fans = 60;
+  if (typeof sv.life.board !== 'number') sv.life.board = 60;
+  sv.life.press = sv.life.press || { answered:{}, log:[] };
+  sv.life.press.answered = sv.life.press.answered || {};
+  sv.life.press.log = sv.life.press.log || [];
+  return sv.life;
+}
+app.post('/api/latihan/fokus-tim', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const fokus = String((req.body || {}).fokus || '');
+  if (!/^[a-z-]{2,20}$/.test(fokus)) return res.json({ ok:false, pesan:'Fokus tidak dikenal.' });
+  u.save.teamTraining = { focus:fokus, season:u.save.season, week:Math.min(u.save.week || 1, 30) };
+  simpan();
+  res.json({ ok:true, pesan:'Fokus latihan tim pekan ini: ' + fokus + '.' });
+});
+app.post('/api/item/exp-x2', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  if (angka(u.save.expBoostItems, 0) <= 0)
+    return res.json({ ok:false, pesan:'Belum punya item Latihan EXP x2. Itemnya didapat dari Fame Pass.' });
+  u.save.expBoostItems = angka(u.save.expBoostItems, 0) - 1;
+  const aktif = angka(u.save.expBoostUntil, 0) > Date.now();
+  u.save.expBoostUntil = Math.max(Date.now(), angka(u.save.expBoostUntil, 0)) + 48 * 3600 * 1000;
+  simpan();
+  res.json({ ok:true, pesan:aktif ? 'Latihan EXP x2 diperpanjang 48 jam lagi (tetap x2, bukan x4).'
+    : 'Latihan EXP x2 aktif 48 jam! EXP latihan jadi 2x lipat.' });
+});
+app.post('/api/klub/rival', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {};
+  const idx = Math.floor(angka(b.idx, -1));
+  if (idx < 0 || idx > 15 || idx === angka(u.save.slot, -2))
+    return res.json({ ok:false, pesan:'Klub rival tidak valid.' });
+  const life = lifeSrv(u.save);
+  life.rival = { country:angka(u.save.country, 0), div:angka(u.save.div, 6), idx,
+    name:String(b.name || 'Rival').slice(0, 60), short:String(b.short || '').slice(0, 8),
+    c1:String(b.c1 || '#333'), c2:String(b.c2 || '#fff'), shape:String(b.shape || 'shield') };
+  life.fans = Math.max(0, Math.min(100, life.fans + 2));
+  simpan();
+  res.json({ ok:true, pesan:life.rival.name + ' resmi jadi rivalmu. Laga lawan mereka sekarang derby!' });
+});
+app.post('/api/pers/jawab', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {};
+  const key = String(b.key || '').slice(0, 80);
+  if (!key) return res.json({ ok:false, pesan:'Pertanyaan pers tidak dikenal.' });
+  const life = lifeSrv(u.save);
+  if (life.press.answered[key]) return res.json({ ok:false, pesan:'Pertanyaan ini sudah dijawab.' });
+  const clampDelta = v => Math.max(-10, Math.min(10, Math.round(angka(v, 0))));
+  const morale = clampDelta(b.morale), fans = clampDelta(b.fans), board = clampDelta(b.board);
+  life.press.answered[key] = { label:String(b.label || '').slice(0, 80),
+    reply:String(b.reply || '').slice(0, 200), season:u.save.season, week:Math.min(u.save.week || 1, 30) };
+  life.press.log = [{ title:String(b.title || '').slice(0, 120), context:String(b.context || '').slice(0, 200),
+    label:life.press.answered[key].label, reply:life.press.answered[key].reply, morale, fans, board },
+    ...life.press.log].slice(0, 8);
+  for (const p of (u.save.squad || [])) {
+    if (p && !p.loanOut) p.morale = Math.max(20, Math.min(99, angka(p.morale, 60) + morale));
+  }
+  life.fans = Math.max(0, Math.min(100, life.fans + fans));
+  life.board = Math.max(0, Math.min(100, life.board + board));
+  simpan();
+  const tanda = v => (v >= 0 ? '+' : '') + v;
+  res.json({ ok:true, pesan:(life.press.answered[key].reply || 'Jawaban tercatat.') +
+    ' Moral ' + tanda(morale) + ' • Suporter ' + tanda(fans) + ' • Direksi ' + tanda(board) });
+});
+app.post('/api/pemain/latih-posisi', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {};
+  const kode = String(b.kode || '').toUpperCase();
+  if (!/^[A-Z]{2,3}$/.test(kode)) return res.json({ ok:false, pesan:'Posisi tidak dikenal.' });
+  const p = [...(u.save.squad || []), ...(u.save.academy || [])]
+    .find(x => x && String(x.id) === String(b.pemainId));
+  if (!p) return res.json({ ok:false, pesan:'Pemain tidak ada di klubmu.' });
+  const terlatih = Array.isArray(p.posTrained) ? p.posTrained : [];
+  if (terlatih.includes(kode) || p.posDetail === kode)
+    return res.json({ ok:false, pesan:p.name + ' sudah bisa main ' + kode + '.' });
+  if ((u.sah.coins || 0) < 20000)
+    return res.json({ ok:false, pesan:'Uang klub tidak cukup: latih posisi kedua butuh 20.000 Coin.' });
+  if (!p.posAlt) p.posAlt = kode;
+  p.posTrained = [...terlatih, kode];
+  p.val = Math.round(angka(p.val, 0) * 1.03);
+  kredit(u, 0, 0, 0, -20000); simpan();
+  res.json({ ok:true, pesan:p.name + ' sekarang bisa main ' + kode + ' tanpa penalti. Nilai pasarnya naik karena serbaguna.' });
+});
+app.post('/api/pemain/posisi-asli', cekToken, (req, res) => {
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save) return res.json({ ok:false, pesan:'Save klub belum ada di server.' });
+  const b = req.body || {};
+  const kode = String(b.kode || '').toUpperCase();
+  const p = [...(u.save.squad || []), ...(u.save.academy || [])]
+    .find(x => x && String(x.id) === String(b.pemainId));
+  if (!p) return res.json({ ok:false, pesan:'Pemain tidak ada di klubmu.' });
+  if (angka(p.posChangeSeason, 0) === angka(u.save.season, 1))
+    return res.json({ ok:false, pesan:'Posisi asli ' + p.name + ' sudah diubah musim ini.' });
+  const apps = (p.posApps && p.posApps[kode]) || {};
+  const total = Object.keys(apps).reduce((t, s) =>
+    t + (Number(s) >= angka(u.save.season, 1) - 1 ? angka(apps[s], 0) : 0), 0);
+  if (total < 10)
+    return res.json({ ok:false, pesan:p.name + ' baru main ' + total + ' kali di ' + kode + '. Butuh 10.' });
+  const lama = p.posDetail || (Array.isArray(p.posTrained) ? p.posTrained[0] : null);
+  p.posTrained = (Array.isArray(p.posTrained) ? p.posTrained : []).filter(k => k !== kode);
+  if (lama && !p.posTrained.includes(lama)) p.posTrained.push(lama);
+  p.posAlt = lama; p.posDetail = kode;
+  p.pos = kode === 'GK' ? 'GK'
+    : ['CB','LB','RB','LWB','RWB'].includes(kode) ? 'DF'
+    : ['ST','SS','LW','RW','CF'].includes(kode) ? 'FW' : 'MF';
+  p.posChangeSeason = u.save.season;
+  simpan();
+  res.json({ ok:true, pesan:kode + ' sekarang posisi asli ' + p.name + '. Rating dan nilai tidak berubah.' });
 });
 
 app.post('/api/barter/jawab', cekToken, (req, res) => {
