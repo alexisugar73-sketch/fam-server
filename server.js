@@ -680,6 +680,7 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
     c1: b.c1 || '#f5b942', c2: b.c2 || '#111827', rating: Math.min(99, angka(b.rating)),
     formation: b.formation || '4-3-3', pattern: b.pattern || 'polos', tactics: b.tactics || {},
     squad: Array.isArray(b.squad) ? b.squad.slice(0, 25).map(p => p && { ...p, rat: Math.min(99, angka(p.rat)) }) : [],
+    intip: lama ? lama.intip : undefined,
     season: musimGrup({ country: b.country, div, group }), week: Number(b.week) || 1, online: Date.now()
   };
   simpan();
