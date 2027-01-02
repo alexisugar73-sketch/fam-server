@@ -1256,9 +1256,18 @@ function skuadBot(saya,slot,rating){
   const rnd = acakTetap('skuad|' + saya.country + '|' + saya.div + '|' + saya.group + '|' + slot);
   const nm = MGR_NEGARA[saya.country] || MGR_NEGARA[0];
   const ambil = () => nm[Math.floor(rnd() * nm.length)].split(' ');
-  return ['GK','GK','RB','CB','CB','CB','LB','CDM','CM','CM','CAM','RW','LW','ST','ST','ST'].map(pos => ({
-    name: ambil()[0] + ' ' + ambil().slice(-1)[0], pos, posDetail: pos,
-    age: 18 + Math.floor(rnd() * 16), rat: Math.max(30, Math.min(99, rating + Math.floor(rnd() * 9) - 4)), starter: true }));
+  return ['GK','GK','RB','CB','CB','CB','LB','CDM','CM','CM','CAM','RW','LW','ST','ST','ST'].map(pos => {
+    const age = 18 + Math.floor(rnd() * 16);
+    const rat = Math.max(30, Math.min(99, rating + Math.floor(rnd() * 9) - 4));
+    const lini = pos === 'GK' ? 'GK' : ['RB','CB','LB'].includes(pos) ? 'DF' : ['CDM','CM','CAM'].includes(pos) ? 'MF' : 'FW';
+    return { name: ambil()[0] + ' ' + ambil().slice(-1)[0], pos: lini, posDetail: pos, age, rat,
+      pot: Math.min(99, rat + Math.max(0, 30 - age) + Math.floor(rnd() * 6)),
+      val: Math.round(rat * rat * (age < 24 ? 900 : age < 30 ? 650 : 350)),
+      wage: Math.round(rat * rat * 1.2), contract: 1 + Math.floor(rnd() * 4),
+      apps: Math.floor(rnd() * 30), goals: lini === 'FW' ? Math.floor(rnd() * 15) : lini === 'MF' ? Math.floor(rnd() * 7) : Math.floor(rnd() * 3),
+      assists: Math.floor(rnd() * 10), morale: 55 + Math.floor(rnd() * 45), stam: 60 + Math.floor(rnd() * 40),
+      nat: saya.country, starter: true };
+  });
 }
 function pilihPemain(skuad,rnd,untukAssist){
   const pool=(skuad||[]).filter(p=>p&&p.name);
@@ -1303,6 +1312,8 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
     b.country = (db.liga.clubs[req.nama] || {}).country ?? svSink.country ?? b.country;
     b.c1 = svSink.c1 || b.c1; b.c2 = svSink.c2 || b.c2; b.formation = svSink.formation || b.formation;
     b.pattern = svSink.pattern || b.pattern; b.tactics = svSink.tactics || b.tactics;
+    b.logoShape = svSink.logoShape || b.logoShape; b.jc1 = svSink.jc1 || b.jc1; b.jc2 = svSink.jc2 || b.jc2;
+    b.tc1 = svSink.tc1 || b.tc1; b.tc2 = svSink.tc2 || b.tc2; b.pattern2 = svSink.pattern2 || b.pattern2;
     b.taktikKunci = (svSink.preview && svSink.preview.locked) || b.taktikKunci || null;
     b.squad = Array.isArray(svSink.squad) ? svSink.squad : b.squad;
     const terbaik = (b.squad || []).map(p => angka(p && p.rat)).sort((x, y) => y - x).slice(0, 11);
@@ -1319,6 +1330,15 @@ app.post('/api/liga/sinkron', cekToken, (req, res) => {
     nama: req.nama, manager: String(b.manager || req.nama), clubName: String(b.clubName),
     short: String(b.short || ''), country: b.country, div, group, slot,
     c1: b.c1 || '#f5b942', c2: b.c2 || '#111827', rating: Math.min(99, angka(b.rating)),
+    logoShape: ['shield','circle','hexagon','banner'].includes(b.logoShape) ? b.logoShape : 'shield',
+    jc1: /^#[0-9a-fA-F]{6}$/.test(b.jc1 || '') ? b.jc1 : (b.c1 || '#f5b942'),
+    jc2: /^#[0-9a-fA-F]{6}$/.test(b.jc2 || '') ? b.jc2 : (b.c2 || '#111827'),
+    tc1: /^#[0-9a-fA-F]{6}$/.test(b.tc1 || '') ? b.tc1 : (b.c2 || '#111827'),
+    tc2: /^#[0-9a-fA-F]{6}$/.test(b.tc2 || '') ? b.tc2 : (b.c1 || '#f5b942'),
+    pattern2: String(b.pattern2 || b.pattern || 'polos').slice(0, 30),
+    logoGaleri: (typeof b.logoGaleri === 'string' && b.logoGaleri.startsWith('data:image/') && b.logoGaleri.length <= 400000)
+      ? b.logoGaleri
+      : ((uSink && uSink.profilOnline && uSink.profilOnline.logoGaleri) || undefined),
     formation: b.formation || '4-3-3', pattern: b.pattern || 'polos', tactics: b.tactics || {},
     squad: Array.isArray(b.squad) ? b.squad.slice(0, 25).map(p => p && { ...p, rat: Math.min(99, angka(p.rat)) }) : [],
     intip: lama ? lama.intip : undefined, taktikKunci: b.taktikKunci || null,
@@ -1357,11 +1377,11 @@ app.get('/api/liga/klub', cekToken, (req, res) => {
   const saya = { country, div, group, nama: req.nama };
   const c = tabelGrup(pesertaGrup(saya), hasilSampaiSekarang(saya).semua).find(x => x.slot === slot);
   let squad;
-  if (c.nama) squad = (c.squad || []).filter(Boolean).map(p => ({ name: bersih(p.name), pos: bersih(p.pos), age: p.age, rat: p.rat, val: p.val }));
+  if (c.nama) squad = (c.squad || []).filter(Boolean).map(p => ({ id:p.id, name: bersih(p.name), pos: bersih(p.pos), posDetail: bersih(p.posDetail||p.pos), age: p.age, rat: p.rat, pot: p.pot, val: p.val, wage: p.wage, contract: p.contract, apps: p.apps, clubApps: p.clubApps, goals: p.goals, assists: p.assists, morale: p.morale, stam: p.stam, nat: p.nat, face: p.face, faceV: p.faceV, attr: p.attr }));
   else {
     squad = skuadBot(saya, slot, c.rating);
   }
-  res.json({ ...publik(c), squad });
+  res.json({ ...publik(c), pemilik: c.nama || null, squad });
 });
 app.get('/api/liga/klasemen', cekToken, (req, res) => {
   const saya = db.liga.clubs[req.nama];
@@ -1377,7 +1397,7 @@ app.get('/api/liga/klasemen', cekToken, (req, res) => {
     const h = hasilSaya.find(x => x.pekan === pekan);
     return { pekan, jam, lawan: peserta[lw].clubName, lawanAsli: !!peserta[lw].nama, kandang,
       skor: h ? (h.kandang === saya.slot ? h.skor : [h.skor[1], h.skor[0]]) : null }; });
-  const aman = clubs.map(c => ({ ...publik(c), squad: (c.squad && c.squad.length) ? c.squad : skuadBot(saya, c.slot, c.rating || 50), tactics: c.tactics }));
+  const aman = clubs.map(c => ({ ...publik(c), pemilik: c.nama || null, squad: (c.squad && c.squad.length) ? c.squad : skuadBot(saya, c.slot, c.rating || 50), tactics: c.tactics }));
   // Pratinjau laga berikutnya, semua dari data server.
   let pratinjau = null;
   if (berikut >= 0) {
@@ -2286,6 +2306,8 @@ app.post('/api/kontrak/perpanjang', cekToken, (req, res) => {
   const years = Math.max(1, Math.min(5, Math.floor(angka(b.years, 2))));
   const bonus = Math.max(0, Math.min(5000000, Math.floor(angka(b.bonus, 0))));
   const wageMusim = Math.max(15000, Math.min(20000000, Math.floor(angka(b.wage, 0))));
+  if (wageMusim < Math.round(angka(p.wage, 0) * 30 * 0.85))
+    return res.json({ ok:false, pesan:'Agen ' + p.name + ' menolak. Gaji tawaranmu terlalu di bawah gaji sekarang, naikkan dulu.' });
   if ((u.sah.coins || 0) < bonus)
     return res.json({ ok:false, pesan:'Uang klub tidak cukup untuk bonus tanda tangan ' + bonus.toLocaleString('id-ID') + ' Coin.' });
   const musimDepan = angka(u.save.week, 1) > 30;
@@ -2474,6 +2496,106 @@ app.post('/api/lelang/tawar', cekToken, (req, res) => {
   l.tawaran = jumlah; l.penawar = req.nama;
   if (l.berakhir - Date.now() < 5 * 60000) l.berakhir = Date.now() + 5 * 60000;
   simpan(); res.json({ ok: true, pesan: 'Tawaranmu paling tinggi sekarang.' });
+});
+
+
+// ===== TAWAR / PINJAM / BARTER dari profil pemain klub lain =====
+if (!db.tawaranKlub) db.tawaranKlub = [];
+function masukPemain(u, pemain){ u.masukNo=(u.masukNo||0)+1; u.masuk=[...(u.masuk||[]),{no:u.masukNo,pemain}].slice(-100); }
+app.post('/api/transfer/tawar-klub', cekToken, (req,res)=>{
+  const b=req.body||{}, u=db.users[req.nama]; akun(u);
+  if(!u.save||!Array.isArray(u.save.squad)) return res.json({ok:false,pesan:'Save klub belum ada di server.'});
+  const jumlah=Math.floor(Number(b.jumlah)||0);
+  if(jumlah<=0) return res.json({ok:false,pesan:'Isi jumlah tawarannya dulu.'});
+  if((u.sah.coins||0)<jumlah) return res.json({ok:false,pesan:'Coin kamu tidak cukup.'});
+  if(u.save.squad.filter(x=>x&&!x.loanOut).length>=25) return res.json({ok:false,pesan:'Skuad penuh. Jual pemain dulu.'});
+  if(b.ke){ // manager asli: tawaran menunggu dijawab
+    if(b.ke===req.nama||!db.users[b.ke]) return res.json({ok:false,pesan:'Manager tujuan tidak ditemukan.'});
+    const dia=cariPemainAkun(b.ke,b.pemainId);
+    if(!dia) return res.json({ok:false,pesan:'Pemainnya sudah tidak ada di skuad dia.'});
+    if(db.tawaranKlub.some(t=>t.status==='menunggu'&&t.dari===req.nama&&t.ke===b.ke&&String(t.pemainId)===String(b.pemainId)&&t.jenis==='beli'))
+      return res.json({ok:false,pesan:'Tawaran belimu untuk pemain ini masih menunggu dijawab.'});
+    db.tawaranKlub.push({id:'tk'+Date.now()+Math.floor(Math.random()*999),jenis:'beli',dari:req.nama,ke:b.ke,pemainId:b.pemainId,jumlah,status:'menunggu',waktu:Date.now()});
+    simpan(); return res.json({ok:true,pesan:'Tawaran '+jumlah.toLocaleString('id-ID')+' Coin terkirim. Menunggu dijawab managernya.'});
+  }
+  // klub NPC: server yang mutusin
+  const asal=b.pemain||{};
+  if(!asal.name||!asal.pos) return res.json({ok:false,pesan:'Data pemain tidak lengkap.'});
+  const harga=Math.round(nilaiPemain(asal)*1.1);
+  if(jumlah<harga) return res.json({ok:false,pesan:(b.klubAsal||'Klubnya')+' menolak. Mereka minta minimal '+harga.toLocaleString('id-ID')+' Coin.'});
+  const pemain={...asal,id:'p-'+Date.now()+Math.floor(Math.random()*999),originId:asal.id||null,starter:false,listed:false,loan:false,loanOut:false,apps:0,clubApps:0,joinedSeason:u.save.season,joinedWeek:Math.min(u.save.week||1,22)};
+  pemain.val=nilaiPemain(pemain);
+  u.save.squad.push(pemain); masukPemain(u,pemain);
+  kredit(u,0,0,0,-jumlah); simpan();
+  res.json({ok:true,pesan:asal.name+' resmi pindah ke klubmu seharga '+jumlah.toLocaleString('id-ID')+' Coin.'});
+});
+app.post('/api/transfer/pinjam-manager', cekToken, (req,res)=>{
+  const b=req.body||{}, u=db.users[req.nama]; akun(u);
+  if(!b.ke||b.ke===req.nama||!db.users[b.ke]) return res.json({ok:false,pesan:'Manager tujuan tidak ditemukan.'});
+  const dia=cariPemainAkun(b.ke,b.pemainId);
+  if(!dia) return res.json({ok:false,pesan:'Pemainnya sudah tidak ada di skuad dia.'});
+  if(dia.loanOut) return res.json({ok:false,pesan:'Pemain ini sedang dipinjamkan ke klub lain.'});
+  if(db.tawaranKlub.some(t=>t.status==='menunggu'&&t.dari===req.nama&&t.ke===b.ke&&String(t.pemainId)===String(b.pemainId)&&t.jenis==='pinjam'))
+    return res.json({ok:false,pesan:'Permintaan pinjamu untuk pemain ini masih menunggu dijawab.'});
+  db.tawaranKlub.push({id:'tk'+Date.now()+Math.floor(Math.random()*999),jenis:'pinjam',dari:req.nama,ke:b.ke,pemainId:b.pemainId,durasi:b.durasi==='half'?'half':'full',status:'menunggu',waktu:Date.now()});
+  simpan(); res.json({ok:true,pesan:'Permintaan pinjam terkirim. Menunggu dijawab managernya.'});
+});
+app.get('/api/transfer/tawaran-klub', cekToken, (req,res)=>{
+  const namaAkun=a=>((db.users[a]||{}).save||{}).manager||a;
+  const klubAkun=a=>((db.users[a]||{}).save||{}).clubName||'';
+  const masuk=db.tawaranKlub.filter(t=>t.ke===req.nama&&t.status==='menunggu').map(t=>{
+    const p=cariPemainAkun(t.ke,t.pemainId);
+    return {id:t.id,jenis:t.jenis,dari:namaAkun(t.dari),klubDari:klubAkun(t.dari),nama:p?p.name:'?',rat:p?p.rat:0,jumlah:t.jumlah||0,durasi:t.durasi||null};
+  });
+  res.json({masuk});
+});
+app.post('/api/transfer/tawaran-klub-jawab', cekToken, (req,res)=>{
+  const b=req.body||{};
+  const t=db.tawaranKlub.find(x=>x.id===b.id&&x.ke===req.nama&&x.status==='menunggu');
+  if(!t) return res.json({ok:false,pesan:'Tawaran ini sudah tidak berlaku.'});
+  if(b.aksi==='tolak'){t.status='ditolak';simpan();return res.json({ok:true,pesan:'Tawaran ditolak.'});}
+  const pemilik=db.users[req.nama], pembeli=db.users[t.dari];
+  if(!pemilik||!pembeli||!pemilik.save||!pembeli.save) return res.json({ok:false,pesan:'Akun tidak ditemukan.'});
+  akun(pemilik); akun(pembeli);
+  const idx=(pemilik.save.squad||[]).findIndex(p=>p&&String(p.id)===String(t.pemainId));
+  if(idx<0){t.status='batal';simpan();return res.json({ok:false,pesan:'Pemainnya sudah tidak ada di skuadmu.'});}
+  const p=pemilik.save.squad[idx];
+  if(t.jenis==='beli'){
+    if((pembeli.sah.coins||0)<t.jumlah) return res.json({ok:false,pesan:'Coin penawar sudah tidak cukup.'});
+    if(pembeli.save.squad.filter(x=>x&&!x.loanOut).length>=25) return res.json({ok:false,pesan:'Skuad penawar penuh.'});
+    pemilik.save.squad.splice(idx,1);
+    const baru={...p,starter:false,listed:false,loan:false,loanOut:false,apps:0,clubApps:0,joinedSeason:pembeli.save.season,joinedWeek:Math.min(pembeli.save.week||1,22)};
+    pembeli.save.squad.push(baru); masukPemain(pembeli,baru);
+    kredit(pembeli,0,0,0,-t.jumlah); kredit(pemilik,0,0,0,t.jumlah);
+    t.status='diterima'; simpan();
+    return res.json({ok:true,pesan:p.name+' terjual seharga '+t.jumlah.toLocaleString('id-ID')+' Coin.'});
+  }
+  // pinjam
+  if(p.loanOut) return res.json({ok:false,pesan:'Pemain ini sedang dipinjamkan.'});
+  if(pembeli.save.squad.filter(x=>x&&!x.loanOut).length>=25) return res.json({ok:false,pesan:'Skuad peminjam penuh.'});
+  p.loanOut=true;
+  const salinan={...p,id:'p-'+Date.now()+Math.floor(Math.random()*999),originId:p.id,starter:false,listed:false,loan:true,loanOut:false,loanFromClub:pemilik.save.clubName||'',apps:0,clubApps:0,joinedSeason:pembeli.save.season,joinedWeek:Math.min(pembeli.save.week||1,22)};
+  pembeli.save.squad.push(salinan); masukPemain(pembeli,salinan);
+  t.status='diterima'; simpan();
+  res.json({ok:true,pesan:p.name+' dipinjamkan '+(t.durasi==='half'?'setengah musim':'1 musim')+'.'});
+});
+app.post('/api/barter/npc', cekToken, (req,res)=>{
+  const b=req.body||{}, u=db.users[req.nama]; akun(u);
+  if(!u.save||!Array.isArray(u.save.squad)) return res.json({ok:false,pesan:'Save klub belum ada di server.'});
+  const saya=cariPemainAkun(req.nama,b.pemainSayaId), asal=b.pemainDia||{};
+  if(!saya) return res.json({ok:false,pesan:'Pemainmu sudah tidak ada di skuad.'});
+  if(!asal.name||!asal.pos) return res.json({ok:false,pesan:'Data pemain incaran tidak lengkap.'});
+  const coin=Math.floor(Number(b.coin)||0);
+  const tidakAdil=barterAdil(saya,asal,coin);
+  if(tidakAdil) return res.json({ok:false,pesan:(b.klubAsal||'Klubnya')+' menolak. '+tidakAdil});
+  if((u.sah.coins||0)<coin) return res.json({ok:false,pesan:'Coin kamu tidak cukup.'});
+  u.save.squad=u.save.squad.filter(p=>String(p.id)!==String(b.pemainSayaId));
+  const pemain={...asal,id:'p-'+Date.now()+Math.floor(Math.random()*999),originId:asal.id||null,starter:false,listed:false,loan:false,loanOut:false,apps:0,clubApps:0,joinedSeason:u.save.season,joinedWeek:Math.min(u.save.week||1,22)};
+  pemain.val=nilaiPemain(pemain);
+  u.save.squad.push(pemain); masukPemain(u,pemain);
+  if(coin) kredit(u,0,0,0,-coin);
+  simpan();
+  res.json({ok:true,pesan:'Barter diterima. '+saya.name+' ditukar '+asal.name+(coin?' + '+coin.toLocaleString('id-ID')+' Coin':'')+'.'});
 });
 
 // ===== PIALA DUNIA KLUB: tiap 4 musim, dari peringkat dunia musim terakhir =====
