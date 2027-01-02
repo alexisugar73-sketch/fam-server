@@ -1227,7 +1227,7 @@ function hasilPekan(saya,pekan,musim){
     hasil.push({pekan,kandang,tandang,skor:[gol(ka.serang,kb.bertahan,0.25),gol(kb.serang,ka.bertahan,0)],
       namaKandang:A.clubName,namaTandang:B.clubName});
   }
-  db.liga.hasil[kunci]=hasil;return hasil; // deterministik dari seed, ikut tersimpan di simpan berikutnya
+  db.liga.hasil[kunci]=hasil;simpan();return hasil;
 }
 function skuadBot(saya,slot,rating){
   const rnd = acakTetap('skuad|' + saya.country + '|' + saya.div + '|' + saya.group + '|' + slot);
@@ -1627,6 +1627,8 @@ app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
   const u = db.users[req.nama]; akun(u);
   if (!u.save || !Array.isArray(u.save.squad)) return res.json({ ok: false, pesan: 'Save klub belum ada di server. Main sebentar lalu coba lagi.' });
   const b = req.body || {}, p = b.pemain || {};
+  const itemServerBebas = (typeof daftarMingguan === 'function') ? daftarMingguan(divPemain(req), 'bebas').find(x => x.id === String((b.pemain || {}).id)) : null;
+  if (itemServerBebas) Object.assign(p, itemServerBebas.player);
   const rat = Math.floor(angka(p.rat)), age = Math.floor(angka(p.age)), pot = Math.floor(angka(p.pot));
   if (!p.id || !p.name || !(rat >= 30 && rat <= 85) || !(age >= 14 && age <= 45) || !(pot >= rat && pot <= 90))
     return res.json({ ok: false, pesan: 'Data pemain agen bebas tidak valid.' });
@@ -1639,13 +1641,15 @@ app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
   if (!dariTimB) {
     const musimS = Math.max(1, Math.floor(angka(u.save.season, 1)));
     const pekanS = Math.max(1, Math.floor(angka(u.save.week, 1)));
-    const cocok = mId && Number(mId[3]) < 6 &&
+    const cocok = !!itemServerBebas || (mId && Number(mId[3]) < 6 &&
       ((Number(mId[1]) === musimS && Math.abs(Number(mId[2]) - pekanS) <= 1) ||
-       (Number(mId[1]) === musimS - 1 && Number(mId[2]) >= 29));
+       (Number(mId[1]) === musimS - 1 && Number(mId[2]) >= 29)));
     if (!cocok) return res.json({ ok: false, pesan: 'Pemain ini tidak ada di daftar agen bebas pekan ini.' });
     if (rat > MF[divS] + 12) return res.json({ ok: false, pesan: 'Rating pemain ini di atas batas daftar agen bebas divisimu.' });
     if (age >= 24 && pot > rat + 6) return res.json({ ok: false, pesan: 'Potensi pemain ini tidak cocok dengan daftar agen bebas.' });
   }
+  if (db.pasar && db.pasar.bebasDiambil[String(p.id)] && db.pasar.bebasDiambil[String(p.id)] !== req.nama)
+    return res.json({ ok: false, pesan: 'Pemain ini sudah direkrut klub lain.' });
   if ((u.save.squad || []).filter(x => x && !x.loanOut).length >= 25)
     return res.json({ ok: false, pesan: 'Skuad penuh (25). Jual pemain dulu.' });
   u.agenBebasDiambil = u.agenBebasDiambil || [];
@@ -1674,11 +1678,215 @@ app.post('/api/agen-bebas/rekrut', cekToken, (req, res) => {
   u.masuk = [...(u.masuk || []), { no: u.masukNo, pemain }].slice(-100);
   if (u.validasi && u.validasi.pemain) u.validasi.pemain[pemain.id] = { rat, pot, sejak: 0, ratDasar: rat };
   u.agenBebasDiambil.push(String(p.id)); u.agenBebasDiambil = u.agenBebasDiambil.slice(-200);
+  if (db.pasar) { db.pasar.bebasDiambil[String(p.id)] = req.nama; feedPasar(((u.save || {}).clubName || req.nama) + ' merekrut agen bebas ' + p.name + '.', 'transfer'); }
   kredit(u, 0, 0, 0, -total);
   simpan();
   res.json({ ok: true, pesan: p.name + ' resmi bergabung! Biaya rekrut ' + biaya.toLocaleString('id-ID') +
     ' + gaji musim ini ' + gajiMusim.toLocaleString('id-ID') + ' sudah dipotong server. Kontrak ' + musim + ' musim.' });
 });
+
+// ===== PASAR ONLINE: batch lelang, bebas transfer, pinjaman, feed arena =====
+// Semua dibuat dan diselesaikan server. HP hanya menampilkan.
+if (!db.pasar) db.pasar = { batch: {}, feed: [], bebasDiambil: {}, pinjamDiambil: {} };
+const MF_PASAR = [82, 75, 69, 63, 58, 53, 48];
+function feedPasar(text, kind) {
+  db.pasar.feed = [...(db.pasar.feed || []), { text, kind: kind || 'transfer', at: Date.now() }].slice(-50);
+}
+function pekanGlobal() {
+  const c = { country: 0, div: 0, group: 0 };
+  const musim = musimGrup(c);
+  const mulaiMusim = awalGrup(c) + (musim - 1) * 30 * JARAK_TANDING_MS;
+  const pekan = Math.min(30, Math.max(1, Math.floor((Date.now() - mulaiMusim) / JARAK_TANDING_MS) + 1));
+  return { musim, pekan };
+}
+function pemainPasar(rnd, div, id, nat) {
+  const posList = [['GK','GK'],['CB','DF'],['RB','DF'],['LB','DF'],['CDM','MF'],['CM','MF'],['CAM','MF'],['RW','FW'],['LW','FW'],['ST','FW']];
+  const [posDetail, pos] = posList[Math.floor(rnd() * posList.length)];
+  const namaNeg = MGR_NEGARA[nat] || MGR_NEGARA[0];
+  const ambil = () => namaNeg[Math.floor(rnd() * namaNeg.length)].split(' ');
+  const name = ambil()[0] + ' ' + ambil().slice(-1)[0];
+  const Q = MF_PASAR[div];
+  let rat = Q - 4 + Math.floor(rnd() * 8);
+  const tier = Math.floor(rnd() * 1000);
+  const cap = tier < 680 ? Q + 2 : tier < 900 ? Q + 5 : tier < 980 ? Q + 8 : Q + 12;
+  rat = Math.max(30, Math.min(rat, cap));
+  const age = 17 + Math.floor(rnd() * 18);
+  let pot = Math.min(99, rat + Math.floor(rnd() * (age <= 21 ? 14 : age <= 25 ? 8 : 4)));
+  if (age >= 24 && tier < 980) pot = Math.min(pot, rat + 6);
+  const val = nilaiTransfer(rat, age, pot);
+  return { id, name, pos, posDetail, age, rat, pot, val, nat,
+    wage: Math.max(500, Math.round(val * 0.004 / 500) * 500),
+    stam: 80 + Math.floor(rnd() * 18), morale: 70 + Math.floor(rnd() * 25),
+    face: Math.floor(rnd() * 400), faceV: 10, contract: 2, story: null, starter: false };
+}
+function klubNpcPasar(rnd, country, div) {
+  const slot = Math.floor(rnd() * 16);
+  const bot = klubBot({ country, div, group: 0 }, slot, 0, pekanGlobal().musim);
+  return { name: bot.clubName, ref: { country, div, idx: slot } };
+}
+function buatBatch(div, no) {
+  const { musim, pekan } = pekanGlobal();
+  const items = [];
+  for (let i = 0; i < 12; i++) {
+    const rnd = acakTetap('pasar-lelang|' + div + '|' + no + '|' + i);
+    const nat = rnd() < 0.55 ? 0 : Math.floor(rnd() * 16);
+    const p = pemainPasar(rnd, div, 'm-lelang-' + div + '-' + no + '-' + i, nat);
+    const sellerDiv = Math.max(0, Math.min(6, div + (rnd() < 0.7 ? 0 : rnd() < 0.5 ? -1 : 1)));
+    const seller = klubNpcPasar(rnd, nat, sellerDiv);
+    const realSec = [300, 600, 1200, 2100][Math.floor(rnd() * 4)];
+    items.push({ id: p.id, type: 'lelang', player: p, seller: seller.name, sellerRef: seller.ref,
+      durH: realSec >= 3600 ? 24 : 4, realSec, startPrice: Math.max(10000, Math.round(p.val * 0.8 / 1000) * 1000),
+      buyNow: null, signFee: Math.round(p.val * 0.85), loanFee: Math.round(p.val * 0.08),
+      bid: 0, leader: null, leaderNama: null, leaderClub: null, history: [], auto: {},
+      endsAt: Date.now() + realSec * 1000, resolved: false,
+      nextNpcAt: Date.now() + (30 + rnd() * 150) * 1000 });
+  }
+  db.pasar.batch[div] = { no, mulai: Date.now(), musim, pekan, items };
+  feedPasar('Batch lelang baru dibuka: 12 pemain baru di Bursa > Beli > Lelang.', 'bid');
+}
+function kenaikanBid(item) { return Math.max(5000, Math.round(item.player.val * 0.02 / 1000) * 1000); }
+function selesaikanItemPasar(item) {
+  item.resolved = true;
+  if (item.leaderNama && db.users[item.leaderNama]) {
+    const u = db.users[item.leaderNama]; akun(u);
+    const skuad = (u.save && u.save.squad) || [];
+    if ((u.sah.coins || 0) >= item.bid && skuad.filter(x => x && !x.loanOut).length < 25) {
+      const pemain = { ...item.player, id: 'p-' + Date.now() + Math.floor(Math.random() * 999),
+        originId: item.id, starter: false, contract: 3, apps: 0, clubApps: 0,
+        joinedSeason: (u.save && u.save.season) || 1, joinedWeek: Math.min((u.save && u.save.week) || 1, 22) };
+      if (!Array.isArray(u.save.squad)) u.save.squad = [];
+      u.save.squad.push(pemain);
+      u.masukNo = (u.masukNo || 0) + 1;
+      u.masuk = [...(u.masuk || []), { no: u.masukNo, pemain }].slice(-100);
+      kredit(u, 0, 0, 0, -item.bid);
+      feedPasar(((u.save && u.save.clubName) || item.leaderNama) + ' memenangkan lelang ' + item.player.name + ' seharga ' + item.bid.toLocaleString('id-ID') + ' Coin.', 'bid');
+      return;
+    }
+    feedPasar('Lelang ' + item.player.name + ' batal, pemenang tidak bisa membayar atau skuad penuh.', 'bid');
+    return;
+  }
+  if (item.leaderClub) feedPasar(item.leaderClub + ' memenangkan lelang ' + item.player.name + '.', 'bid');
+}
+function prosesPasar(div) {
+  let batch = db.pasar.batch[div];
+  if (!batch) { buatBatch(div, 1); batch = db.pasar.batch[div]; }
+  let berubah = false;
+  batch.items.forEach(item => {
+    if (item.resolved) return;
+    if (Date.now() >= item.endsAt) { selesaikanItemPasar(item); berubah = true; return; }
+    // bid NPC dari server, dibatasi nilai pemain
+    if (Date.now() >= item.nextNpcAt && !item.leaderNama || (Date.now() >= item.nextNpcAt && item.leaderNama)) {
+      const rnd = Math.random();
+      item.nextNpcAt = Date.now() + (60 + Math.random() * 180) * 1000;
+      const hargaBerikut = item.leader ? item.bid + kenaikanBid(item) : item.startPrice;
+      if (rnd < 0.55 && hargaBerikut <= item.player.val * 1.1) {
+        const seller = klubNpcPasar(Math.random, item.player.nat || 0, div);
+        item.bid = hargaBerikut; item.leader = 'npc'; item.leaderNama = null; item.leaderClub = seller.name;
+        item.history = [...item.history, { who: 'ai', name: seller.name, amount: item.bid, at: Date.now() }].slice(-8);
+        feedPasar(seller.name + ' menawar ' + item.player.name + ' ' + item.bid.toLocaleString('id-ID') + ' Coin.', 'bid');
+        berubah = true;
+        // auto-bid manager membalas
+        Object.entries(item.auto || {}).forEach(([nama, maks]) => {
+          const balas = item.bid + kenaikanBid(item);
+          if (maks >= balas && db.users[nama]) {
+            item.bid = balas; item.leader = 'user'; item.leaderNama = nama;
+            item.leaderClub = (db.users[nama].save || {}).clubName || nama;
+            item.history = [...item.history, { who: 'user', name: item.leaderClub, amount: balas, at: Date.now() }].slice(-8);
+            feedPasar('Auto-bid ' + item.leaderClub + ' membalas untuk ' + item.player.name + '.', 'bid');
+          }
+        });
+      }
+    }
+  });
+  if (batch.items.every(i => i.resolved)) { buatBatch(div, (batch.no || 1) + 1); berubah = true; }
+  if (berubah) simpan();
+  return db.pasar.batch[div];
+}
+function daftarMingguan(div, type) {
+  const { musim, pekan } = pekanGlobal();
+  const out = [];
+  for (let i = 0; i < 6; i++) {
+    const rnd = acakTetap('pasar-' + type + '|' + div + '|' + musim + '|' + pekan + '|' + i);
+    const nat = type === 'bebas' ? (rnd() < 0.6 ? 0 : Math.floor(rnd() * 16)) : Math.floor(rnd() * 16);
+    const id = 'm-' + type + '-' + musim + '-' + pekan + '-' + i;
+    const p = pemainPasar(rnd, div, id, nat);
+    let seller = 'Tanpa klub', sellerRef = null;
+    if (type === 'pinjam') { const s = klubNpcPasar(rnd, nat, div); seller = s.name; sellerRef = s.ref; }
+    out.push({ id, type, player: p, seller, sellerRef, durH: 24, realSec: 1200,
+      startPrice: Math.round(p.val * 0.8), buyNow: null,
+      signFee: Math.max(10000, Math.round(p.val * 0.4 / 10000) * 10000),
+      loanFee: Math.max(5000, Math.round(p.val * 0.08 / 1000) * 1000) });
+  }
+  return out;
+}
+function divPemain(req) {
+  const c = db.liga.clubs[req.nama];
+  if (c) return Math.max(0, Math.min(6, c.div));
+  const u = db.users[req.nama];
+  return Math.max(0, Math.min(6, Math.floor(angka(u && u.save && u.save.div, 6))));
+}
+app.get('/api/pasar', cekToken, (req, res) => {
+  const div = divPemain(req);
+  const batch = prosesPasar(div);
+  const lelang = batch.items.map(item => ({ ...item, auto: undefined, nextNpcAt: undefined,
+    _bidState: { bid: item.bid || item.startPrice,
+      leader: item.leaderNama === req.nama ? 'user' : item.leader ? 'ai' : 'none',
+      leaderClub: item.leaderClub ? { name: item.leaderClub, country: item.player.nat || 0, div, idx: 0 } : null,
+      endsAt: item.endsAt, history: item.history, resolved: item.resolved,
+      autoMax: (item.auto || {})[req.nama] || null } }));
+  const bebas = daftarMingguan(div, 'bebas').filter(x => !db.pasar.bebasDiambil[x.id]);
+  const pinjam = daftarMingguan(div, 'pinjam').filter(x => !db.pasar.pinjamDiambil[x.id]);
+  res.json({ div, lelang, bebas, pinjam, feed: (db.pasar.feed || []).slice(-5).reverse() });
+});
+app.post('/api/pasar/bid', cekToken, (req, res) => {
+  const div = divPemain(req);
+  const batch = prosesPasar(div);
+  const item = batch.items.find(x => x.id === (req.body || {}).id);
+  if (!item || item.resolved || Date.now() >= item.endsAt) return res.json({ ok: false, pesan: 'Lelang ini sudah ditutup.' });
+  if (item.leaderNama === req.nama && !(req.body || {}).autoMax) return res.json({ ok: false, pesan: 'Kamu sedang memimpin lelang ini.' });
+  const u = db.users[req.nama]; akun(u);
+  if ((req.body || {}).autoMax) {
+    const maks = Math.floor(Number(req.body.autoMax) || 0);
+    if (maks <= item.bid) return res.json({ ok: false, pesan: 'Batas auto-bid harus di atas bid saat ini.' });
+    item.auto[req.nama] = maks; simpan();
+    return res.json({ ok: true, pesan: 'Auto-bid aktif sampai ' + maks.toLocaleString('id-ID') + ' Coin.' });
+  }
+  const aktif = batch.items.filter(x => !x.resolved && (x.leaderNama === req.nama || x.history.some(h => h.who === 'user' && h.name === ((u.save || {}).clubName || ''))));
+  if (aktif.length >= 5 && !aktif.some(x => x.id === item.id)) return res.json({ ok: false, pesan: 'Bid aktifmu sudah 5/5, batas maksimal.' });
+  if (((u.save && u.save.squad) || []).filter(x => x && !x.loanOut).length >= 25) return res.json({ ok: false, pesan: 'Skuad penuh. Jual pemain dulu.' });
+  const jumlah = item.leader ? item.bid + kenaikanBid(item) : item.startPrice;
+  const terkunci = batch.items.filter(x => !x.resolved && x.leaderNama === req.nama && x.id !== item.id).reduce((t, x) => t + x.bid, 0);
+  if ((u.sah.coins || 0) - terkunci < jumlah) return res.json({ ok: false, pesan: 'Coin bebasmu tidak cukup untuk bid ini.' });
+  const sebelum = item.leaderClub;
+  item.bid = jumlah; item.leader = 'user'; item.leaderNama = req.nama;
+  item.leaderClub = (u.save || {}).clubName || req.nama;
+  if (item.endsAt - Date.now() <= 60000) item.endsAt = Date.now() + 60000;
+  item.history = [...item.history, { who: 'user', name: item.leaderClub, amount: jumlah, at: Date.now() }].slice(-8);
+  feedPasar(item.leaderClub + ' menawar ' + item.player.name + ' ' + jumlah.toLocaleString('id-ID') + ' Coin' + (sebelum ? ', melewati ' + sebelum : '') + '.', 'bid');
+  simpan();
+  res.json({ ok: true, pesan: 'Bid masuk, kamu memimpin di ' + jumlah.toLocaleString('id-ID') + ' Coin.' });
+});
+app.post('/api/pasar/pinjam', cekToken, (req, res) => {
+  const div = divPemain(req);
+  const item = daftarMingguan(div, 'pinjam').find(x => x.id === (req.body || {}).id);
+  if (!item || db.pasar.pinjamDiambil[item.id]) return res.json({ ok: false, pesan: 'Pemain pinjaman ini sudah diambil klub lain.' });
+  const u = db.users[req.nama]; akun(u);
+  if (!u.save || !Array.isArray(u.save.squad)) return res.json({ ok: false, pesan: 'Save klub belum ada di server.' });
+  if (u.save.squad.filter(x => x && !x.loanOut).length >= 25) return res.json({ ok: false, pesan: 'Skuad penuh. Jual pemain dulu.' });
+  if ((u.sah.coins || 0) < item.loanFee) return res.json({ ok: false, pesan: 'Coin tidak cukup untuk biaya pinjaman.' });
+  const pemain = { ...item.player, id: 'p-' + Date.now(), originId: item.id, starter: false,
+    loan: true, loanFrom: item.seller, contract: 1, apps: 0, clubApps: 0,
+    joinedSeason: u.save.season || 1, joinedWeek: Math.min(u.save.week || 1, 22) };
+  u.save.squad.push(pemain);
+  u.masukNo = (u.masukNo || 0) + 1;
+  u.masuk = [...(u.masuk || []), { no: u.masukNo, pemain }].slice(-100);
+  db.pasar.pinjamDiambil[item.id] = req.nama;
+  kredit(u, 0, 0, 0, -item.loanFee);
+  feedPasar(((u.save || {}).clubName || req.nama) + ' meminjam ' + item.player.name + ' dari ' + item.seller + '.', 'transfer');
+  simpan();
+  res.json({ ok: true, pesan: item.player.name + ' dipinjam semusim dari ' + item.seller + '. Biaya ' + item.loanFee.toLocaleString('id-ID') + ' Coin dipotong server.' });
+});
+
 app.post('/api/barter/jawab', cekToken, (req, res) => {
   const b = req.body || {};
   const t = db.barter.find(x => x.id === b.id && x.ke === req.nama && x.status === 'menunggu');
@@ -1919,7 +2127,6 @@ app.get('/api/ekonomi', cekToken, (req, res) => {
 
 // ===== PERINGKAT KLUB DUNIA: manusia + NPC, divisi jadi pengali =====
 const NEGARA_RANK = [["Indonesia", ["Jakarta", "Surabaya", "Bandung", "Medan", "Semarang", "Makassar", "Palembang", "Yogyakarta", "Malang", "Solo", "Denpasar", "Balikpapan", "Pontianak", "Manado", "Padang", "Banjarmasin"]], ["Spanyol", ["Madrid", "Barcelona", "Valencia", "Sevilla", "Bilbao", "Zaragoza", "Málaga", "Murcia", "Palma", "Alicante", "Córdoba", "Valladolid", "Vigo", "Gijón", "Granada", "Oviedo"]], ["Inggris", ["London", "Manchester", "Liverpool", "Leeds", "Newcastle", "Sheffield", "Bristol", "Leicester", "Coventry", "Bradford", "Nottingham", "Hull", "Southampton", "Portsmouth", "Sunderland", "Middlesbrough"]], ["Italia", ["Roma", "Milano", "Napoli", "Torino", "Palermo", "Genova", "Bologna", "Firenze", "Bari", "Catania", "Venezia", "Verona", "Messina", "Padova", "Trieste", "Brescia"]], ["Jerman", ["Berlin", "Hamburg", "München", "Köln", "Frankfurt", "Stuttgart", "Düsseldorf", "Dortmund", "Essen", "Leipzig", "Bremen", "Dresden", "Hannover", "Nürnberg", "Duisburg", "Bochum"]], ["Prancis", ["Paris", "Marseille", "Lyon", "Toulouse", "Nice", "Nantes", "Montpellier", "Strasbourg", "Bordeaux", "Lille", "Rennes", "Reims", "Toulon", "Grenoble", "Dijon", "Angers"]], ["Portugal", ["Lisboa", "Porto", "Braga", "Coimbra", "Faro", "Aveiro", "Setúbal", "Évora", "Leiria", "Viseu", "Funchal", "Guimarães", "Santarém", "Beja", "Bragança", "Portalegre"]], ["Belanda", ["Amsterdam", "Rotterdam", "Utrecht", "Eindhoven", "Groningen", "Tilburg", "Almere", "Breda", "Nijmegen", "Apeldoorn", "Haarlem", "Arnhem", "Amersfoort", "Zwolle", "Leeuwarden", "Maastricht"]], ["Brasil", ["São Paulo", "Rio de Janeiro", "Belo Horizonte", "Porto Alegre", "Curitiba", "Salvador", "Fortaleza", "Recife", "Brasília", "Manaus", "Belém", "Goiânia", "Campinas", "Santos", "Florianópolis", "Vitória"]], ["Argentina", ["Buenos Aires", "Córdoba", "Rosario", "Mendoza", "La Plata", "Tucumán", "Mar del Plata", "Salta", "Santa Fe", "San Juan", "Resistencia", "Neuquén", "Bahía Blanca", "Posadas", "Paraná", "Formosa"]], ["Jepang", ["Tokyo", "Yokohama", "Osaka", "Nagoya", "Sapporo", "Fukuoka", "Kobe", "Kyoto", "Kawasaki", "Saitama", "Hiroshima", "Sendai", "Kitakyushu", "Chiba", "Sakai", "Niigata"]], ["Korea Selatan", ["Seoul", "Busan", "Incheon", "Daegu", "Daejeon", "Gwangju", "Suwon", "Ulsan", "Seongnam", "Jeju", "Pohang", "Jeonju", "Cheonan", "Ansan", "Anyang", "Goyang"]], ["Amerika Serikat", ["New York", "Los Angeles", "Chicago", "Houston", "Phoenix", "Philadelphia", "San Antonio", "San Diego", "Dallas", "Austin", "Jacksonville", "Columbus", "Charlotte", "Indianapolis", "San Francisco", "Seattle"]], ["Meksiko", ["Mexico City", "Guadalajara", "Monterrey", "Puebla", "Toluca", "Tijuana", "León", "Juárez", "Torreón", "Querétaro", "San Luis Potosí", "Mérida", "Aguascalientes", "Morelia", "Chihuahua", "Saltillo"]], ["Turki", ["Istanbul", "Ankara", "Izmir", "Bursa", "Antalya", "Adana", "Konya", "Gaziantep", "Mersin", "Kayseri", "Eskisehir", "Samsun", "Trabzon", "Diyarbakir", "Sakarya", "Denizli"]], ["Australia", ["Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide", "Gold Coast", "Canberra", "Newcastle", "Wollongong", "Geelong", "Hobart", "Darwin", "Cairns", "Toowoomba", "Ballarat", "Bendigo"]]];
-let peringkatCache=null;
 app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
   const pengali=[2.2,1.9,1.65,1.4,1.2,1.1,1];
   const hitung=(peserta,semua,slot,rating)=>{
@@ -1934,14 +2141,6 @@ app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
     });
     return {poin,menang,seri,kalah};
   };
-  if(peringkatCache && Date.now()-peringkatCache.waktu<10*60*1000){
-    const hasil=peringkatCache.hasil.map(k=>({...k,saya:k.nama===req.nama}));
-    const posisiSaya=hasil.findIndex(x=>x.saya)+1;
-    let tampil=hasil.slice(0,100);
-    if(posisiSaya>100) tampil=tampil.concat([Object.assign({peringkat:posisiSaya},hasil[posisiSaya-1])]);
-    tampil.forEach((k,i)=>{ if(!k.peringkat) k.peringkat=i+1; });
-    return res.json({klub:tampil,posisiSaya,total:hasil.length});
-  }
   const hasil=[]; let pekanAcuan=3;
   // semua 16 negara x 7 divisi ikut, bukan cuma grup yang ada pemainnya
   const daftarGrup=new Map();
@@ -1957,13 +2156,12 @@ app.get('/api/peringkat-dunia', cekToken, (req,res)=>{
       if(p.nama===req.nama) pekanAcuan=Math.max(3,Math.min(30,semua.length/8));
       const h=hitung(peserta,semua,slot,p.rating);
       hasil.push({nama:p.nama||undefined,clubName:p.clubName,short:p.short,manager:p.manager,
-        country:g.country,negara:(NEGARA_RANK[g.country]||[])[0]||'',div:g.div,rating:p.rating,
-        c1:p.c1,c2:p.c2,poin:Math.round(h.poin*(pengali[g.div]||1)),
+        country:p.country,negara:(NEGARA_RANK[p.country]||[])[0]||'',div:p.div,rating:p.rating,
+        c1:p.c1,c2:p.c2,poin:Math.round(h.poin*(pengali[p.div]||1)),
         menang:h.menang,seri:h.seri,kalah:h.kalah,saya:p.nama===req.nama,npc:!p.nama});
     });
   });
   hasil.sort((x,y)=>y.poin-x.poin||y.menang-x.menang||y.rating-x.rating);
-  peringkatCache={waktu:Date.now(),hasil};
   const posisiSaya=hasil.findIndex(x=>x.saya)+1;
   let tampil=hasil.slice(0,100);
   if(posisiSaya>100) tampil=tampil.concat([Object.assign({peringkat:posisiSaya},hasil[posisiSaya-1])]);
